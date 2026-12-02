@@ -69,4 +69,6 @@ Windows 可攜產物預設放 release/<版本>/；例如 release/0.1.0/frontbook
 
 ## 授權與發布
 
+GitHub Release 每個平台／架構只上傳可攜 ZIP 與同名 `.zip.sha256`。ZIP 根目錄只放 frontbook.exe、操作說明.md、LICENSE 與 third-party-licenses/；原始碼連結併入操作說明，套件清單放在授權資料夾。開發與驗收紀錄留在原始碼。GitHub 自動提供的 Source code 封裝保留。上傳時明確指定兩個附件路徑，不使用整個目錄或萬用字元。
+
 專案授權為 GPL-3.0-or-later。GitHub 使用 SamLaio/frontBook；首個公開版本為 v0.1.0。發行前完成介面巡查、前端／Rust 檢查與 Windows 原生測試，commit 後才 push 並建立對應 tag 的 release。可攜包包含 LICENSE、對應原始碼連結及第三方授權。

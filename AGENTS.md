@@ -43,7 +43,7 @@
 - 目前產出 Windows EXE，安裝包及簽章尚未設定，bundle.active 為 false。
 - macOS App 尚未建置，Linux 已完成 WSL2 Ubuntu debug 原生建置及隔離 Xvfb 操作；各平台與 CPU 架構分別產出並記錄驗證，不將 Windows 結果當作跨平台通過。
 - 核對 src-tauri/Cargo.toml、src-tauri/tauri.conf.json 與 package.json 的版本一致；鎖定檔隨對應套件管理器更新並追蹤。
-- 區分同一發布來源的重建、尚未發布的本機測試版、已發布後的新內容。正式發布的新內容須提升版本，不覆蓋舊正式版本代表新程式；使用者明確版本指示優先。
+- 區分同一發布來源的重建、尚未發布的本機測試版、已發布後的新內容。正式發布的程式變更須提升版本，不覆蓋舊正式版本代表新程式；使用者明確版本指示優先。
 - 匯出 EPUB 為書籍內容產物，不直接套用應用程式版本；依使用者指示，匯出直接由 Rust 產生，產生 EPUB 後必須通過內建「格式檢查」，檢查實際封裝、結構、參照與資源，不依賴 Java 或外部 EPUBCheck。EPUBCheck 5.4.0 僅作開發回歸驗證。
 
 ## Release 前檢查
@@ -52,6 +52,9 @@
 - 本機打包與遠端發布為不同操作，不因產出本機檔案而自動發布。
 
 ## Release 輸出慣例
+- 僅整理操作文件或發布包、主體程式未修改時，依使用者慣例維持應用程式版號，更新同版附件並說明打包調整，不移動既有程式碼 tag。
+- 可攜 ZIP 根目錄只放 frontbook.exe、操作說明.md、LICENSE 與 third-party-licenses/；操作說明由 README 加上該版本原始碼資訊產生。開發／驗收紀錄留在原始碼，第三方套件清單置於授權資料夾內；打包使用明確收錄清單。
+- GitHub Release 每個平台／架構只上傳可攜 ZIP 及該 ZIP 的 .sha256；不得另外上傳 EXE、EXE 的校驗檔、LICENSE 或 source-info.txt。執行檔、使用說明、自有與第三方授權及對應原始碼連結保留在 ZIP 內。GitHub 自動產生的 Source code 下載保留。
 - 本機及未來發版輸出統一放 release/<版本>/；EXE、ZIP、SHA256 與 release notes 直接放在同一版本目錄，不另加 rust 或平台資料夾。平台／架構差異以產物檔名區分。
 - dist/ 專供 Vite 前端建置，release/ 專供打包，避免互相覆蓋。dist/、release/、artifacts/、各層 target/、node_modules/、src-tauri/gen/、test-results/ 及測試匯出的書籍不提交。原始碼形式的書籍測試資料可按需求追蹤。
 - 若提供 ZIP，僅包含該平台執行所需檔案、使用說明及適用授權；不含秘密、快取與開發暫存檔。打包後核對清單及解壓檔案雜湊，確認與已驗證產物一致。

@@ -1,8 +1,9 @@
-﻿param([string]$Version = '0.1.0', [string]$DestinationRoot)
+﻿param([string]$Version, [string]$DestinationRoot)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location -LiteralPath $root
 $packageVersion = (Get-Content package.json -Raw -Encoding utf8 | ConvertFrom-Json).version
+if (-not $Version) { $Version = $packageVersion }
 $tauriVersion = (Get-Content src-tauri/tauri.conf.json -Raw -Encoding utf8 | ConvertFrom-Json).version
 $cargoText = Get-Content src-tauri/Cargo.toml -Raw -Encoding utf8
 $cargoVersion = [regex]::Match($cargoText, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
@@ -14,29 +15,19 @@ $output = $DestinationRoot
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 Copy-Item -LiteralPath src-tauri/target/release/frontbook.exe -Destination $output -Force
 Copy-Item -LiteralPath LICENSE -Destination $output -Force
-@"
-frontBook $Version
-Copyright (C) 2026 SamLaio
-授權：GPL-3.0-or-later；完整條文見 LICENSE。
+$guide = Get-Content README.md -Raw -Encoding utf8
+$guide += @"
+
+## 授權與對應原始碼
+
+frontBook $Version，Copyright (C) 2026 SamLaio。
+自有程式碼採 GPL-3.0-or-later；完整條文見同目錄 LICENSE。
 對應原始碼：https://github.com/SamLaio/frontBook/tree/v$Version
 原始碼封裝：https://github.com/SamLaio/frontBook/archive/refs/tags/v$Version.zip
-建置方式：原始碼內 docs/development.md。
-第三方套件保留各自授權，見 third-party-licenses 與第三方授權.md。
-"@ | Set-Content -Encoding utf8 (Join-Path $output 'source-info.txt')
-$guide = Get-Content README.md -Raw -Encoding utf8
-$guide = $guide.Replace('(docs/v1-validation.md)', '(驗證紀錄.md)').Replace('(docs/workspace-design.md)', '(工作區說明.md)').Replace('(docs/toc-and-filenames.md)', '(目錄與檔名.md)').Replace('(docs/search-and-toolbar.md)', '(工具列與搜尋.md)').Replace('(docs/format-check.md)', '(格式檢查.md)').Replace('(docs/epub-import.md)', '(EPUB匯入說明.md)').Replace('(docs/development.md)', '(開發與建置.md)')
-$guide = [regex]::Replace($guide, '(?m)^\[開發與建置\].*$', '')
-$guide | Set-Content -Encoding utf8 (Join-Path $output '使用說明.md')
-Copy-Item -LiteralPath docs/format-check.md -Destination (Join-Path $output '格式檢查.md') -Force
-Copy-Item -LiteralPath docs/v1-validation.md -Destination (Join-Path $output '驗證紀錄.md') -Force
-Copy-Item -LiteralPath docs/acceptance-2026-12-02.md -Destination $output -Force
-Copy-Item -LiteralPath docs/workspace-design.md -Destination (Join-Path $output '工作區說明.md') -Force
-Copy-Item -LiteralPath docs/long-book-validation.md -Destination $output -Force
-Copy-Item -LiteralPath docs/toc-and-filenames.md -Destination (Join-Path $output '目錄與檔名.md') -Force
-Copy-Item -LiteralPath docs/search-and-toolbar.md -Destination (Join-Path $output '工具列與搜尋.md') -Force
-Copy-Item -LiteralPath docs/epub-import.md -Destination (Join-Path $output 'EPUB匯入說明.md') -Force
-Copy-Item -LiteralPath docs/epub-import-validation.md -Destination $output -Force
-Copy-Item -LiteralPath docs/development.md -Destination (Join-Path $output '開發與建置.md') -Force
+建置方式見原始碼 docs/development.md。
+第三方套件保留各自授權，見 third-party-licenses 內的套件清單與授權原文。
+"@
+$guide | Set-Content -Encoding utf8 (Join-Path $output '操作說明.md')
 $licenseRoot = Join-Path $output 'third-party-licenses'
 New-Item -ItemType Directory -Force -Path $licenseRoot | Out-Null
 $notices = [Collections.Generic.List[string]]::new()
@@ -64,11 +55,11 @@ foreach ($entry in $packages) {
         Copy-Item -LiteralPath $file.FullName -Destination $destination -Force
     }
 }
-$notices | Set-Content -Encoding utf8 (Join-Path $output '第三方授權.md')
+$notices | Set-Content -Encoding utf8 (Join-Path $licenseRoot '套件清單.txt')
 # Cargo 原始授權可能使用 Unix epoch；ZIP 時戳須在 1980–2107 年之間。
 Get-ChildItem -LiteralPath $output -Recurse | Where-Object { $_.LastWriteTime.Year -lt 1980 -or $_.LastWriteTime.Year -gt 2107 } | ForEach-Object { $_.LastWriteTime = [datetime]'2000-01-01' }
 $zip = Join-Path $DestinationRoot "frontBook-$Version-windows-x86_64.zip"
-$payload = Get-ChildItem -LiteralPath $output | Where-Object { $_.Extension -notin '.zip', '.sha256' }
+$payload = @('frontbook.exe', '操作說明.md', 'LICENSE', 'third-party-licenses') | ForEach-Object { Get-Item -LiteralPath (Join-Path $output $_) }
 $files = $payload | ForEach-Object { if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -File -Recurse } else { $_ } }
 Compress-Archive -LiteralPath $payload.FullName -DestinationPath $zip -Force
 $check = Join-Path $root ('test-results/package-check-' + [guid]::NewGuid().ToString('N'))
@@ -80,6 +71,4 @@ foreach ($file in $files) {
 }
 $hash = Get-FileHash -LiteralPath $zip -Algorithm SHA256
 "$($hash.Hash)  $([IO.Path]::GetFileName($zip))" | Set-Content -Encoding ascii "$zip.sha256"
-$exeHash = Get-FileHash -LiteralPath (Join-Path $output 'frontbook.exe') -Algorithm SHA256
-"$($exeHash.Hash)  frontbook.exe" | Set-Content -Encoding ascii (Join-Path $output 'frontbook.exe.sha256')
 Write-Output "已打包並核對：$zip"
