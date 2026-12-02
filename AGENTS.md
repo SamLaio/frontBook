@@ -54,7 +54,7 @@
 ## Release 輸出慣例
 - 僅整理操作文件或發布包、主體程式未修改時，依使用者慣例維持應用程式版號，更新同版附件並說明打包調整，不移動既有程式碼 tag。
 - 可攜 ZIP 根目錄只放 frontbook.exe、操作說明.md、LICENSE 與 third-party-licenses/；操作說明由 README 加上該版本原始碼資訊產生。開發／驗收紀錄留在原始碼，第三方套件清單置於授權資料夾內；打包使用明確收錄清單。
-- GitHub Release 每個平台／架構只上傳可攜 ZIP 及該 ZIP 的 .sha256；不得另外上傳 EXE、EXE 的校驗檔、LICENSE 或 source-info.txt。執行檔、使用說明、自有與第三方授權及對應原始碼連結保留在 ZIP 內。GitHub 自動產生的 Source code 下載保留。
+- GitHub Release 每個平台／架構只上傳可攜 ZIP，不上傳 .sha256 或其他獨立附件；使用 GitHub 顯示的附件 SHA256 與本機雜湊核對。執行檔、操作說明、自有與第三方授權及對應原始碼連結保留在 ZIP 內；本機可保留校驗檔。GitHub 自動產生的 Source code 下載保留。
 - 本機及未來發版輸出統一放 release/<版本>/；EXE、ZIP、SHA256 與 release notes 直接放在同一版本目錄，不另加 rust 或平台資料夾。平台／架構差異以產物檔名區分。
 - dist/ 專供 Vite 前端建置，release/ 專供打包，避免互相覆蓋。dist/、release/、artifacts/、各層 target/、node_modules/、src-tauri/gen/、test-results/ 及測試匯出的書籍不提交。原始碼形式的書籍測試資料可按需求追蹤。
 - 若提供 ZIP，僅包含該平台執行所需檔案、使用說明及適用授權；不含秘密、快取與開發暫存檔。打包後核對清單及解壓檔案雜湊，確認與已驗證產物一致。

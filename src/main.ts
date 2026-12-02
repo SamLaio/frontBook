@@ -22,6 +22,17 @@ const el=<T extends HTMLElement>(id:string)=>document.getElementById(id) as T;
 initializePropertyDialogs();
 const panels=initializePanels();
 initializeTheme(el<HTMLSelectElement>('theme'),el<HTMLIFrameElement>('preview-frame'));
+// UI em values use a fixed 16 px base; existing book files retain their px model.
+const sourceFontInput=el<HTMLInputElement>('source-font-size');
+let sourceFontSize=0.8125;
+try { const saved=Number(localStorage.getItem('frontbook.sourceFontSize'));if(Number.isFinite(saved)&&saved>=0.5&&saved<=2)sourceFontSize=saved; } catch { /* 偏好不可讀時使用預設。 */ }
+sourceFontInput.value=String(sourceFontSize);
+el('source-code').style.fontSize=`${sourceFontSize*16}px`;
+sourceFontInput.addEventListener('input',()=>{
+  const value=Number(sourceFontInput.value);if(!Number.isFinite(value)||value<0.5||value>2)return;
+  el('source-code').style.fontSize=`${value*16}px`;
+  try { localStorage.setItem('frontbook.sourceFontSize',String(value)); } catch { /* 不影響書籍或目前畫面。 */ }
+});
 let history=new BookHistory(newBook());let chapterId=history.current.chapters[0].id;
 let revision=0,busy=false;let savedBook:Book|null=history.current;let path:string|null=null;let mode='design';
 let selectedSearchHit:string|undefined;
@@ -111,7 +122,7 @@ function textContent(node:DocNode):string{return node.text??node.content?.map(te
 function renderAll(){
   renderSidebar();renderStatus();
   Object.entries(book().metadata).forEach(([key,value])=>{el<HTMLInputElement>(key).value=value;});
-  el<HTMLInputElement>('font-size').value=String(book().styles.font_size);el<HTMLInputElement>('line-height').value=String(book().styles.line_height);el<HTMLInputElement>('paragraph-spacing').value=String(book().styles.paragraph_spacing);el<HTMLInputElement>('paragraph-indent').value=String(book().styles.paragraph_indent??0);
+  el<HTMLInputElement>('font-size').value=String(book().styles.font_size/16);el<HTMLInputElement>('line-height').value=String(book().styles.line_height);el<HTMLInputElement>('paragraph-spacing').value=String(book().styles.paragraph_spacing);el<HTMLInputElement>('paragraph-indent').value=String(book().styles.paragraph_indent??0);
   applyAppearance();
 }
 function applyAppearance(){
@@ -244,7 +255,7 @@ bind('clear-cover',()=>commit({...book(),cover_id:null}));
 bind('apply-paragraph-indent',()=>editor.paragraphIndent(Number(el<HTMLInputElement>('paragraph-indent').value)));
 bind('reset-paragraph-indent',()=>editor.paragraphIndent(null));
 bind('apply-book-indent',()=>{const indent=Number(el<HTMLInputElement>('paragraph-indent').value);if(!Number.isFinite(indent)||indent<0||indent>4)throw new Error('首行縮排需為 0–4 字。');commit({...book(),styles:{...book().styles,paragraph_indent:indent}});applyAppearance();});
-bind('apply-style',()=>{const styles={font_size:Number(el<HTMLInputElement>('font-size').value),line_height:Number(el<HTMLInputElement>('line-height').value),paragraph_spacing:Number(el<HTMLInputElement>('paragraph-spacing').value),paragraph_indent:book().styles.paragraph_indent??0};if(!Object.values(styles).every(Number.isFinite)||styles.paragraph_indent<0||styles.paragraph_indent>4||styles.font_size<10||styles.font_size>48||styles.line_height<1||styles.line_height>3||styles.paragraph_spacing<0||styles.paragraph_spacing>4)throw new Error('請輸入範圍內的全書樣式數值。');commit({...book(),styles});applyAppearance();});
+bind('apply-style',()=>{const styles={font_size:Number(el<HTMLInputElement>('font-size').value)*16,line_height:Number(el<HTMLInputElement>('line-height').value),paragraph_spacing:Number(el<HTMLInputElement>('paragraph-spacing').value),paragraph_indent:book().styles.paragraph_indent??0};if(!Object.values(styles).every(Number.isFinite)||styles.paragraph_indent<0||styles.paragraph_indent>4||styles.font_size<10||styles.font_size>48||styles.line_height<1||styles.line_height>3||styles.paragraph_spacing<0||styles.paragraph_spacing>4)throw new Error('請輸入範圍內的全書樣式數值。');commit({...book(),styles});applyAppearance();});
 for(const id of ['design','preview','code'])bind(id,()=>showMode(id));
 bind('format-source',()=>displaySource(true));
 function performSearch(){
