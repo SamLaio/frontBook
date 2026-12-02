@@ -1,0 +1,23 @@
+# Rust 建置產物
+/target/
+**/target/
+/node_modules/
+/src-tauri/gen/
+/test-results/
+
+# 本機發版產物
+/dist/
+
+# 本機秘密
+.env
+.env.*
+!.env.example
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+/artifacts/
+
+/release/
+
+# 開發用第三方工具由校驗下載腳本準備
+/tools/epubcheck-*/

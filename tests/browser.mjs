@@ -1,0 +1,51 @@
+import {setMetadata} from './ui-helpers.mjs';
+import { chromium, webkit } from 'playwright';
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+
+const engine=process.env.FRONTBOOK_ENGINE==='webkit'?webkit:chromium;
+const browser=await engine.launch({headless:true});
+const page=await browser.newPage({viewport:{width:1440,height:1000}});
+const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
+const snap=()=>page.evaluate(async()=>{await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));return window.__frontbook.snapshot();});
+try{
+ await page.goto('http://127.0.0.1:5173');await page.waitForSelector('.ProseMirror');
+ await setMetadata(page,{title:'瀏覽器測試書'});await setMetadata(page,{author:'測試作者'});
+ const editor=page.getByRole('textbox',{name:'章節內容'});
+ await editor.focus();await page.keyboard.press('Control+End');await page.keyboard.insertText('中文測試𠮷😀');
+ let state=await snap();assert.ok(JSON.stringify(state.book).includes('中文測試𠮷😀'));
+ await page.keyboard.press('Control+Home');await page.keyboard.press('ArrowRight');await page.keyboard.down('Shift');await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowRight');await page.keyboard.up('Shift');
+ await page.locator('#annotation').fill('註音');await page.locator('#add-ruby').click();assert.equal(await editor.locator('ruby').count(),1);
+ await page.locator('#undo').click();assert.equal(await editor.locator('ruby').count(),0);
+ await page.locator('#redo').click();assert.equal(await editor.locator('ruby').count(),1);
+ await editor.locator('ruby').click();await page.locator('#annotation').fill('更新');await page.locator('#add-ruby').click();assert.equal(await editor.locator('rt').textContent(),'更新');
+ await page.locator('#remove-ruby').click();assert.equal(await editor.locator('ruby').count(),0);
+ await page.locator('#vertical').click();assert.equal(await editor.evaluate(e=>getComputedStyle(e).writingMode),'vertical-rl');
+ await page.locator('#note-text').fill('註腳測試內容');await page.locator('#add-note').click();assert.equal(await editor.locator('sup').count(),1);
+ await page.locator('#add-chapter').click();assert.equal(await page.locator('#dialog-input').inputValue(),'第二章');await page.locator('#dialog-input').fill('第二章');await page.getByRole('button',{name:'新增',exact:true}).click();
+ state=await snap();assert.equal(state.book.chapters.length,2);assert.equal(state.book.chapters[1].title,'第二章');
+ await page.locator('#chapter-up').click();state=await snap();assert.equal(state.book.chapters[0].title,'第二章');
+ await page.locator('#undo').click();state=await snap();assert.equal(state.book.chapters[1].title,'第二章');
+ await page.locator('#delete-chapter').click();await page.getByRole('button',{name:'刪除',exact:true}).click();assert.equal((await snap()).book.chapters.length,1);
+ await page.locator('#undo').click();assert.equal((await snap()).book.chapters.length,2);
+ await editor.focus();await page.keyboard.press('Control+End');
+ const beforePaste=(await snap()).document;
+ await editor.evaluate(el=>{const data=new DataTransfer();data.setData('text/plain','貼上文字');data.setData('text/html','<p><b>貼上文字</b><script>alert(1)</script><a href="javascript:alert(1)">連結文字</a></p>');el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));});
+ assert.equal(await editor.locator('script').count(),0);assert.equal(await editor.locator('a').count(),0);assert.ok((await editor.textContent()).includes('貼上文字'));
+ await page.locator('#undo').click();assert.deepEqual((await snap()).document,beforePaste);
+ await editor.evaluate(el=>el.dispatchEvent(new CompositionEvent('compositionstart',{data:'',bubbles:true})));
+ assert.ok(await page.locator('#vertical').isDisabled());
+ await editor.evaluate(el=>el.dispatchEvent(new CompositionEvent('compositionend',{data:'字',bubbles:true})));
+ await page.waitForFunction(()=>!document.querySelector('#vertical').disabled);
+ await page.locator('#horizontal').click();
+ const beforeImmediateUndo=(await snap()).document;
+ await editor.focus();await page.keyboard.press('Control+End');await page.keyboard.insertText('立即復原測試');
+ await editor.evaluate(el=>{
+   el.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+   el.dispatchEvent(new CompositionEvent('compositionend',{data:'字',bubbles:true}));
+   el.dispatchEvent(new KeyboardEvent('keydown',{key:'Process',code:'KeyZ',ctrlKey:true,isComposing:true,bubbles:true,cancelable:true}));
+ });
+ assert.deepEqual((await snap()).document,beforeImmediateUndo,'組字結束後即使保留舊 IME 鍵旗標，實際 Ctrl+Z 仍須生效');
+ await mkdir('test-results',{recursive:true});await page.screenshot({path:'test-results/v1-browser.png',fullPage:true});
+ assert.deepEqual(errors,[]);console.log('V1 瀏覽器：多章、排序、全書復原、Ruby、註腳、直排、貼上清理與組字防護通過。');
+}finally{await browser.close();}
