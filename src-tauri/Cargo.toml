@@ -1,6 +1,6 @@
 [package]
 name = "frontbook"
-version = "0.1.1"
+version = "0.1.2"
 description = "中文 EPUB 所見即所得編輯器"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/SamLaio/frontBook"

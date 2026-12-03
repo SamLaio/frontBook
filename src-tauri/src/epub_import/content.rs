@@ -554,7 +554,8 @@ impl Context<'_> {
         for child in n.children() {
             for item in self.inline(child, c, &active, 0)? {
                 if item.kind == "image" {
-                    if !content.is_empty() {
+                    // 圖片移成區塊時仍保留外層段落的錨點，供目錄與連結跳轉。
+                    if !content.is_empty() || (result.is_empty() && self.mapped(n).is_some()) {
                         result.push(Node {
                             kind: kind.into(),
                             attrs: attrs.clone(),

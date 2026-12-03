@@ -2,6 +2,22 @@
 
 在本機製作、編輯中文流式 EPUB 的桌面工具。
 
+<!-- screenshots:start -->
+## 介面預覽
+
+編輯工作區：檔案清單、文字工具列、Ruby 與書本配色。
+
+![frontBook 編輯工作區](docs/images/workspace.png)
+
+設定與原始碼：全書 em 設定、原始碼文字大小與黑夜配色。
+
+![設定與原始碼檢視](docs/images/source-settings.png)
+
+目錄編輯：調整順序、層級、名稱與目的位置，或依 H1–H3 自動產生。
+
+![目錄編輯對話框](docs/images/toc-editor.png)
+<!-- screenshots:end -->
+
 ## 安裝
 
 1. 從 [GitHub Releases](https://github.com/SamLaio/frontBook/releases/latest) 下載 Windows x86_64 ZIP。
@@ -9,6 +25,17 @@
 3. 若無法啟動，先安裝 Microsoft [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。編輯及匯出不需要 Java。
 
 目前提供 Windows 執行檔。ZIP 內只有執行檔、操作說明、GPL 授權與第三方授權資料夾；解壓後保留這些檔案。
+
+## 由命令列開啟
+
+路徑含空白時加上引號，可使用中文、相對路徑或絕對路徑：
+
+```powershell
+.\frontbook.exe "C:\Books\中文 書籍.epub"
+.\frontbook.exe "C:\Books\我的專案.frontbook"
+```
+
+每次啟動可指定一個檔案，會開啟新的程式視窗。EPUB 仍先顯示分析、轉換差異與預覽，確認後才匯入；取消不改變來源。也可將支援的檔案拖到 EXE 上啟動。程式不會自動建立系統檔案關聯。
 
 ## 開始使用
 
@@ -51,7 +78,7 @@
 
 專案儲存為 .frontbook，圖片及匯入來源參考一併保存；再次儲存保留上一份 .bak。匯入後請另存專案，匯出 EPUB 也另選成品位置，來源 EPUB 保持原樣。開啟其他書籍時，只有已修改而未儲存的內容才會提醒。
 
-EPUB 匯入支援無 DRM 的 EPUB 2／3 流式書籍、原目錄、基本文字／段落樣式、PNG／JPEG 與簡單表格。預覽優先顯示封面；確認轉換差異後再接受。嵌入字型、複雜 CSS、複雜表格及註腳可能轉換或省略；固定版面、影音、MathML、真正向量圖與 DRM 不在支援範圍。不執行來源腳本、不下載外部資源。來源上限 80 MiB，專案上限 80 MB，長篇建議分章。
+EPUB 匯入支援無 DRM 的 EPUB 2／3 流式書籍、原目錄、基本文字／段落樣式、PNG／JPEG 與簡單表格。預覽優先顯示封面；確認轉換差異後再接受。嵌入字型、複雜 CSS、複雜表格及註腳可能轉換或省略；一頁一張 PNG／JPEG 的固定版面可轉成依序排列的可縮放圖片章節，保留圖片比例與目錄；流式正文搭配固定圖片封面也可匯入。含文字或多物件組版的固定版面、影音、MathML、真正向量圖與 DRM 不在支援範圍。不執行來源腳本、不下載外部資源。來源上限 80 MiB，專案上限 80 MB，長篇建議分章。
 
 「格式檢查」檢查目前產生的 EPUB 封裝、XML／OPF、目錄、閱讀順序、圖片及連結參照，不寫出成品。錯誤報告可跳回章節修正；匯出前也會執行同一檢查。這是內建基本檢查，不等同完整 EPUBCheck，也不保證所有閱讀器的分頁及外觀一致。
 

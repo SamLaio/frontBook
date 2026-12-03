@@ -317,3 +317,154 @@ fn imported_epub2_and_3_pass_external_checker() {
         assert!(report.contains("0 errors / 0 warnings"), "{report}");
     }
 }
+#[test]
+fn fixed_image_cover_does_not_make_a_reflowable_book_fixed() {
+    let mut book = Book::new();
+    book.metadata.author = "測試作者".into();
+    book.assets.push(frontbook::book::Asset {
+        id: "cover-image".into(),
+        name: "cover.png".into(),
+        mime: "image/png".into(),
+        data: base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            include_bytes!("../icons/icon.png"),
+        ),
+    });
+    book.cover_id = Some("cover-image".into());
+    let bytes = rewrite(
+        &epub::build(&book).unwrap(),
+        |name, data| {
+            if name.ends_with("package.opf") {
+                String::from_utf8(data).unwrap().replace("<itemref idref=\"cover-page\"/>", "<itemref idref=\"cover-page\" properties=\"rendition:layout-pre-paginated rendition:spread-none\"/>").into_bytes()
+            } else {
+                data
+            }
+        },
+        vec![],
+    );
+    let result = epub_import::analyze(
+        &bytes,
+        "cover-layout.epub",
+        None,
+        &Default::default(),
+        &|_| {},
+    )
+    .unwrap();
+    let imported = result.book.expect("固定圖片封面不應阻擋流式正文");
+    assert!(imported.chapters[0].cover);
+    assert!(result
+        .issues
+        .iter()
+        .any(|i| !i.blocking && i.message.contains("固定版面圖片頁")));
+    assert!(frontbook::format_check::validate_epub(&epub::build(&imported).unwrap()).is_valid());
+}
+
+#[test]
+fn layout_overrides_are_per_spine_item_and_exact_tokens() {
+    let bytes = fixture(false, BODY, "");
+    for (properties, accepted) in [
+        ("rendition:layout-pre-paginated", false),
+        ("other:rendition:layout-pre-paginated-suffix", true),
+    ] {
+        let input = rewrite(
+            &bytes,
+            |name, data| {
+                if name.ends_with("package.opf") {
+                    String::from_utf8(data)
+                        .unwrap()
+                        .replace(
+                            "<itemref idref=\"a\"/>",
+                            &format!("<itemref idref=\"a\" properties=\"{properties}\"/>"),
+                        )
+                        .into_bytes()
+                } else {
+                    data
+                }
+            },
+            vec![],
+        );
+        let got = epub_import::analyze(&input, "override.epub", None, &Default::default(), &|_| {});
+        assert_eq!(got.is_ok_and(|a| a.book.is_some()), accepted);
+    }
+    let input = rewrite(
+        &bytes,
+        |name, data| {
+            if name.ends_with("package.opf") {
+                String::from_utf8(data)
+                    .unwrap()
+                    .replace(
+                        "</metadata>",
+                        "<meta property=\"rendition:layout\">pre-paginated</meta></metadata>",
+                    )
+                    .replace(
+                        "<itemref ",
+                        "<itemref properties=\"rendition:layout-reflowable\" ",
+                    )
+                    .into_bytes()
+            } else {
+                data
+            }
+        },
+        vec![],
+    );
+    assert!(epub_import::analyze(
+        &input,
+        "reflow-override.epub",
+        None,
+        &Default::default(),
+        &|_| {}
+    )
+    .unwrap()
+    .book
+    .is_some());
+}
+
+#[test]
+fn imports_fixed_layout_image_pages_in_reading_order() {
+    let body = r#"<div id="same"><p id="p"><img src="../Images/pic.png" alt="第一頁"/></p></div>"#;
+    let bytes = rewrite(
+        &fixture(false, body, ""),
+        |name, data| {
+            if name.ends_with("package.opf") {
+                String::from_utf8(data)
+                    .unwrap()
+                    .replace(
+                        "</metadata>",
+                        "<meta property=\"rendition:layout\">pre-paginated</meta></metadata>",
+                    )
+                    .into_bytes()
+            } else if name.ends_with("Text/b.xhtml") {
+                String::from_utf8(data)
+                    .unwrap()
+                    .replace(
+                        "<h1 id=\"same\">第二章</h1><p>另一章文字</p>",
+                        "<p id=\"same\"><img src=\"../Images/pic.png\" alt=\"第二頁\"/></p>",
+                    )
+                    .into_bytes()
+            } else {
+                data
+            }
+        },
+        vec![],
+    );
+    let result = epub_import::analyze(
+        &bytes,
+        "image-pages.epub",
+        None,
+        &Default::default(),
+        &|_| {},
+    )
+    .unwrap();
+    let book = result.book.unwrap_or_else(|| panic!("{:?}", result.issues));
+    assert_eq!(book.chapters[0].title, "乙檔");
+    assert_eq!(book.chapters[1].title, "甲檔");
+    assert_eq!(
+        result
+            .issues
+            .iter()
+            .filter(|i| i.message.contains("固定版面圖片頁"))
+            .count(),
+        2
+    );
+    assert!(frontbook::format_check::validate_epub(&epub::build(&book).unwrap()).is_valid());
+}

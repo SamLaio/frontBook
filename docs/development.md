@@ -72,3 +72,7 @@ Windows 可攜產物預設放 release/<版本>/；例如 release/0.1.0/frontbook
 GitHub Release 每個平台／架構只上傳可攜 ZIP，不上傳 `.sha256`；本機保留校驗檔，發布後以 GitHub 附件的 SHA256 核對。ZIP 根目錄只放 frontbook.exe、操作說明.md、LICENSE 與 third-party-licenses/；原始碼連結併入操作說明，套件清單放在授權資料夾。開發與驗收紀錄留在原始碼。GitHub 自動提供的 Source code 封裝保留。上傳時明確指定 ZIP 路徑，不使用整個目錄或萬用字元。
 
 專案授權為 GPL-3.0-or-later。GitHub 使用 SamLaio/frontBook；首個公開版本為 v0.1.0。發行前完成介面巡查、前端／Rust 檢查與 Windows 原生測試，commit 後才 push 並建立對應 tag 的 release。可攜包包含 LICENSE、對應原始碼連結及第三方授權。
+
+## 0.1.2 匯入與啟動驗收
+
+`cargo test --manifest-path src-tauri/Cargo.toml --all-targets` 涵蓋圖片封面、固定圖片頁、真正固定版面正文拒絕、逐頁覆寫與完整 token 判斷，以及命令列路徑解析。以 Tauri debug 建置後，執行 `node tests/cli-desktop.mjs` 可驗證真實啟動參數、中文／空白路徑、取消及確認匯入、專案開啟與錯誤參數。可用 `FRONTBOOK_CLI_EPUB` 指定本機 EPUB 作隔離驗收；來源檔只讀，不提交書籍內容。

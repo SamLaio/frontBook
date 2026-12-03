@@ -6,9 +6,37 @@ use frontbook::{
     epub, format_check, storage,
 };
 use serde::Serialize;
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
+
+struct StartupFile(Mutex<Result<Option<PathBuf>, String>>);
+
+fn startup_path(args: Vec<OsString>, cwd: &Path) -> Result<Option<PathBuf>, String> {
+    if args.len() > 1 {
+        return Err("一次只能從命令列開啟一本書，含空白的路徑請加上引號。".into());
+    }
+    Ok(args.into_iter().next().map(PathBuf::from).map(|path| {
+        if path.is_absolute() {
+            path
+        } else {
+            cwd.join(path)
+        }
+    }))
+}
+
+#[tauri::command]
+fn take_startup_file(startup: State<StartupFile>) -> Result<Option<String>, String> {
+    let request = std::mem::replace(
+        &mut *startup.0.lock().map_err(|_| "啟動檔案狀態無法存取")?,
+        Ok(None),
+    );
+    request.map(|path| path.map(|p| p.to_string_lossy().into_owned()))
+}
 
 #[derive(Default, Clone)]
 struct Session {
@@ -35,19 +63,23 @@ fn new_book(session: State<Mutex<Session>>) -> Result<Book, String> {
     Ok(book)
 }
 #[tauri::command]
-async fn open_book(app: tauri::AppHandle) -> Result<Option<Opened>, String> {
+async fn open_book(app: tauri::AppHandle, path: Option<String>) -> Result<Option<Opened>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(file) = app
-            .dialog()
-            .file()
-            .add_filter("所有支援的書籍", &["frontbook", "epub"])
-            .add_filter("frontBook 專案", &["frontbook"])
-            .add_filter("EPUB 電子書", &["epub"])
-            .blocking_pick_file()
-        else {
-            return Ok(None);
+        let path = if let Some(path) = path {
+            PathBuf::from(path)
+        } else {
+            let Some(file) = app
+                .dialog()
+                .file()
+                .add_filter("所有支援的書籍", &["frontbook", "epub"])
+                .add_filter("frontBook 專案", &["frontbook"])
+                .add_filter("EPUB 電子書", &["epub"])
+                .blocking_pick_file()
+            else {
+                return Ok(None);
+            };
+            file.into_path().map_err(|e| e.to_string())?
         };
-        let path = file.into_path().map_err(|e| e.to_string())?;
         let mut file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
         let mut signature = [0u8; 4];
         use std::io::Read;
@@ -471,7 +503,11 @@ fn finish_epub_import(app: tauri::AppHandle, id: String, accept: bool) -> Result
     Ok(())
 }
 fn main() {
+    let startup = std::env::current_dir()
+        .map_err(|e| format!("無法取得啟動目錄：{e}"))
+        .and_then(|cwd| startup_path(std::env::args_os().skip(1).collect(), &cwd));
     tauri::Builder::default()
+        .manage(StartupFile(Mutex::new(startup)))
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(Session::default()))
         .manage(Mutex::new(frontbook::import_jobs::ImportJobs::default()))
@@ -480,6 +516,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             new_book,
             open_book,
+            take_startup_file,
             activate_opened_project,
             import_status,
             analyze_import_root,
@@ -498,4 +535,25 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("無法啟動 frontBook");
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    #[test]
+    fn accepts_unicode_spaces_relative_and_absolute_paths() {
+        let cwd = std::env::temp_dir();
+        assert_eq!(startup_path(vec![], &cwd).unwrap(), None);
+        let relative = PathBuf::from("中文 書籍.epub");
+        assert_eq!(
+            startup_path(vec![relative.clone().into_os_string()], &cwd).unwrap(),
+            Some(cwd.join(relative))
+        );
+        let absolute = cwd.join("專案 檔案.frontbook");
+        assert_eq!(
+            startup_path(vec![absolute.clone().into_os_string()], &cwd).unwrap(),
+            Some(absolute)
+        );
+        assert!(startup_path(vec!["a.epub".into(), "b.epub".into()], &cwd).is_err());
+    }
 }

@@ -219,15 +219,12 @@ pub fn analyze(
     if !matches!(version, "2.0" | "3.0") {
         return Err(format!("不支援 EPUB 版本：{version}"));
     }
-    if root.descendants().any(|n| {
-        (local(n, "meta")
+    let fixed_layout = root.descendants().any(|n| {
+        local(n, "meta")
+            && !n.has_attribute("refines")
             && n.attribute("property") == Some("rendition:layout")
-            && text(n).trim() == "pre-paginated")
-            || n.attribute("properties")
-                .is_some_and(|p| p.contains("rendition:layout-pre-paginated"))
-    }) {
-        return Err("目前不支援固定版面 EPUB。".into());
-    }
+            && text(n).trim() == "pre-paginated"
+    });
     let mut items = vec![];
     let mut manifest_ids = HashSet::new();
     let mut manifest_paths = HashSet::new();
@@ -374,6 +371,7 @@ pub fn analyze(
         .find(|n| local(*n, "spine"))
         .ok_or("OPF 缺少閱讀順序。")?;
     let mut documents: Vec<(String, bool)> = vec![];
+    let mut fixed_documents = HashSet::new();
     for itemref in spine.children().filter(|n| local(*n, "itemref")) {
         let item = items
             .iter()
@@ -384,6 +382,19 @@ pub fn analyze(
         }
         if documents.iter().any(|(p, _)| p == &item.path) {
             return Err("閱讀順序重複使用同一文件，暫時無法無損轉換。".into());
+        }
+        let properties = itemref
+            .attribute("properties")
+            .unwrap_or("")
+            .split_whitespace()
+            .collect::<HashSet<_>>();
+        let fixed = if properties.contains("rendition:layout-reflowable") {
+            false
+        } else {
+            fixed_layout || properties.contains("rendition:layout-pre-paginated")
+        };
+        if fixed {
+            fixed_documents.insert(item.path.clone());
         }
         documents.push((item.path.clone(), itemref.attribute("linear") != Some("no")));
     }
@@ -720,6 +731,38 @@ pub fn analyze(
                 chapter.cover = true;
             }
         }
+    }
+    // 固定版面圖片頁可轉成單張圖；文字或多物件組版仍無法無損轉換。
+    for ((path, _), chapter) in documents.iter().zip(&book.chapters) {
+        if !fixed_documents.contains(path) {
+            continue;
+        }
+        let image_count = chapter
+            .document
+            .content
+            .iter()
+            .filter(|n| n.kind == "image")
+            .count();
+        let image_page = image_count == 1
+            && chapter.document.content.iter().all(|n| {
+                n.kind == "image"
+                    || (n.kind == "paragraph"
+                        && n.content.iter().all(|inline| {
+                            inline.kind == "anchor"
+                                || (inline.kind == "text"
+                                    && inline.text.as_deref().unwrap_or("").trim().is_empty())
+                        }))
+            });
+        if !image_page {
+            return Err(format!("目前不支援含文字或複合物件的固定版面正文：{path}"));
+        }
+        issue(
+            &mut issues,
+            path,
+            None,
+            "固定版面圖片頁已轉為保留比例的可縮放圖片。",
+            false,
+        );
     }
     if directions.len() > 1 {
         issue(

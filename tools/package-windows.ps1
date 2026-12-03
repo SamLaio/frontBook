@@ -16,6 +16,7 @@ New-Item -ItemType Directory -Force -Path $output | Out-Null
 Copy-Item -LiteralPath src-tauri/target/release/frontbook.exe -Destination $output -Force
 Copy-Item -LiteralPath LICENSE -Destination $output -Force
 $guide = Get-Content README.md -Raw -Encoding utf8
+$guide = [regex]::Replace($guide, '(?s)<!-- screenshots:start -->.*?<!-- screenshots:end -->\r?\n?', '')
 $guide += @"
 
 ## 授權與對應原始碼
