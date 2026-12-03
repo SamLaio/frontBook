@@ -4,10 +4,9 @@ $root = Split-Path $PSScriptRoot -Parent
 Set-Location -LiteralPath $root
 $packageVersion = (Get-Content package.json -Raw -Encoding utf8 | ConvertFrom-Json).version
 if (-not $Version) { $Version = $packageVersion }
-$tauriVersion = (Get-Content src-tauri/tauri.conf.json -Raw -Encoding utf8 | ConvertFrom-Json).version
 $cargoText = Get-Content src-tauri/Cargo.toml -Raw -Encoding utf8
 $cargoVersion = [regex]::Match($cargoText, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
-if ($Version -ne $packageVersion -or $Version -ne $tauriVersion -or $Version -ne $cargoVersion) { throw '版本不一致。' }
+if ($Version -ne $packageVersion -or $Version -ne $cargoVersion) { throw '版本不一致。' }
 if (-not $DestinationRoot) { $DestinationRoot = Join-Path $root "release/$Version" }
 if (-not [IO.Path]::IsPathRooted($DestinationRoot)) { $DestinationRoot = Join-Path $root $DestinationRoot }
 $DestinationRoot = [IO.Path]::GetFullPath($DestinationRoot)
@@ -62,6 +61,9 @@ Get-ChildItem -LiteralPath $output -Recurse | Where-Object { $_.LastWriteTime.Ye
 $zip = Join-Path $DestinationRoot "frontBook-$Version-windows-x86_64.zip"
 $payload = @('frontbook.exe', '操作說明.md', 'LICENSE', 'third-party-licenses') | ForEach-Object { Get-Item -LiteralPath (Join-Path $output $_) }
 $files = $payload | ForEach-Object { if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -File -Recurse } else { $_ } }
+$totalBytes = ($files | Measure-Object -Property Length -Sum).Sum
+if ($totalBytes -gt 100000000) { throw "解壓總大小 $totalBytes bytes 超過 100 MB。" }
+Write-Output "解壓總大小：$totalBytes bytes（上限 100000000）"
 Compress-Archive -LiteralPath $payload.FullName -DestinationPath $zip -Force
 $check = Join-Path $root ('test-results/package-check-' + [guid]::NewGuid().ToString('N'))
 Expand-Archive -LiteralPath $zip -DestinationPath $check

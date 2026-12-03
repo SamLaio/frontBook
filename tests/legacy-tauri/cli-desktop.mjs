@@ -28,7 +28,7 @@ async function launch(args,test){
 await launch(['中文 專案.frontbook'],async page=>{
  await page.waitForFunction(title=>document.querySelector('#title').value===title,expected.metadata.title);
  assert.equal(await page.locator('#save-status').textContent().then(s=>s.includes('有未儲存變更')),false);
- assert.equal(await page.evaluate(()=>window.__TAURI_INTERNALS__.invoke('take_startup_file')),null);
+ assert.equal(await page.evaluate(()=>window.__FRONTBOOK_TEST_API__.invoke('take_startup_file')),null);
 });
 await launch([join(root,'中文 書籍.epub')],async page=>{
  await page.locator('#import-accept:not([disabled])').waitFor({timeout:120000});

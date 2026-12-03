@@ -56,13 +56,13 @@ try {
   await expectPreviewColor('rgb(238, 226, 201)');
   const book = JSON.parse(await readFile('test-results/fixture.frontbook', 'utf8'));
   const result = await page.evaluate(async book => {
-    return window.__TAURI_INTERNALS__.invoke('preview_chapter', { book, index: 0 });
+    return window.__FRONTBOOK_TEST_API__.invoke('preview_chapter', { book, index: 0 });
   }, book);
   assert.match(result.xhtml, /<ruby>/);
   assert.match(result.xhtml, /epub:type="noteref"/);
   assert.match(result.css, /vertical-rl/);
   assert.equal(await page.locator('#check-format').textContent(),'格式檢查');
-  const checked=await page.evaluate(book=>window.__TAURI_INTERNALS__.invoke('check_format',{book}),book);
+  const checked=await page.evaluate(book=>window.__FRONTBOOK_TEST_API__.invoke('check_format',{book}),book);
   assert.deepEqual(checked.issues,[]);assert.ok(checked.files_checked>=6);
   console.log('可攜 release EXE：內嵌介面與 Rust 綜合書 XHTML／Ruby／註腳預覽與格式檢查通過；未修改書籍或復原資料。');
 } finally {

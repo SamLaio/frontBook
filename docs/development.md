@@ -2,19 +2,20 @@
 
 ## 環境與啟動
 
-Windows 實測環境為 Windows 10 19045、Node 24.22.3、npm 10.9.8、Rust MSVC 1.98.0、Java 8。需要 Windows C++ 建置工具、WebView2 Runtime，以及 PATH 上的 java。
+0.2.0 使用 Rust 本機服務、Axum、rfd 原生對話框及現有瀏覽器，不需要 Tauri、WebView2 或獨立前端伺服器。src-tauri 名稱暫保留；book／storage／epub／epub_import 為共用核心，service 管理命令與檔案交易，server 管理驗證、靜態資源與連線生命週期。
 
-Rust 核心位於 src-tauri/src/：book 定義模型與驗證、storage 原子存檔、epub 產生書籍，main 集中系統整合。前端 book-state 管理全書歷程，editor-model／editor-controller 管理 ProseMirror，main 整合介面。確切依賴以兩份 lockfile 為準。EPUBCheck 固定 5.4.0，來源與授權見 [工具說明](../tools/README.md)。
+Windows 建置需要 Rust MSVC、C++ 建置工具及 Node.js／npm。使用者執行 ZIP 不需要 Node.js。Windows 本版實測；macOS／Linux 的新啟動層尚待各平台建置與原生對話框實測，不能沿用 0.1.x 的 WebView 驗收宣稱通過。
 
 ```powershell
 npm ci
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/setup-epubcheck.ps1
-npm run tauri -- dev
+npm run dev:desktop
+npm run build:desktop
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/package-windows.ps1
 ```
 
-Vite 綁定 127.0.0.1:5173。單獨 npm run dev 可測介面，但存檔、對話框及匯出需要 Tauri。macOS／Linux 依 [官方先決條件](https://v2.tauri.app/start/prerequisites/) 準備系統套件，再從同份來源建置；Linux 已於 WSL2 Ubuntu 完成原生建置及 Xvfb／WebKitGTK 基本操作，macOS 尚未驗證。
+前端由 include_dir 嵌入 EXE，修改前端後先執行 npm run build 再編譯 Rust。單獨 npm run dev 只供介面測試，檔案功能需要 Rust 服務。打包版本核對 Cargo.toml 與 package.json；輸出 release/<版本>/，ZIP 解壓總大小超過 100000000 bytes 直接失敗。ZIP 根目錄只含執行檔、操作說明、LICENSE、third-party-licenses/，逐檔解壓核對雜湊。
 
-## 檢查命令
+## 測試
 
 ```powershell
 npm test
@@ -22,57 +23,29 @@ npm run build
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --all-targets
-```
-
-Rust 整合測試會真正執行 Java／EPUBCheck。另開終端執行 npm run dev，再測瀏覽器：
-
-```powershell
+cargo build --manifest-path src-tauri/Cargo.toml
+cargo run --manifest-path src-tauri/Cargo.toml --example fixture -- test-results
+cargo run --manifest-path src-tauri/Cargo.toml --example import_fixtures
 npx playwright install chromium webkit
-npm run test:browser
-$env:FRONTBOOK_ENGINE='webkit'
-npm run test:browser
-Remove-Item Env:FRONTBOOK_ENGINE
-node tests/performance.mjs
-```
-
-WebKit 測試不能代替 WKWebView／WebKitGTK 原生環境或真實輸入法，合成組字只驗證程式防護。
-
-## Windows 執行檔
-
-先關閉本專案 EXE 避免鎖檔：
-
-```powershell
-npm run tauri -- build --debug --no-bundle
 npm run test:desktop
-npm run tauri -- build --no-bundle
 ```
 
-產物位於 src-tauri/target/debug/ 或 release/。桌面測試自行啟動 debug EXE，使用獨立暫存資料與隨機 localhost CDP 埠，結束後關閉自身程序。FRONTBOOK_TEST_DATA_DIR 只在 debug 生效，一般啟動不設定診斷變數。
+Rust 的 EPUBCheck 回歸測試另需 Java 與 tools/setup-epubcheck.ps1 下載的工具；實際編輯及匯出完全不依賴 Java。測試資料先以 Cargo examples fixture／import_fixtures 產生，來源以各 example 的參數為準。runtime-flow、runtime-smoke 使用真正的本機服務，分別驗證 Chromium／WebKit 的檔案及編輯往返；runtime-security 驗證金鑰、來源、Host、請求大小、路徑穿越、單分頁與退出；runtime-recovery 驗證異常復原、偏好及離開前儲存。介面回歸另開 npm run dev 後執行 npm run test:browser 及 tests/*-ui.mjs。長篇使用 node tests/runtime-long-book.mjs；正式版原生開啟／另存互動驗收使用 node tests/runtime-native-dialogs.mjs，依輸出的路徑操作，後兩個對話框按取消。驗收結果見 [0.2.0 驗收](browser-runtime-validation.md)。
 
-前端已嵌入 EXE。匯出不需要 Java，ZIP 不再附帶 EPUBCheck。開發回歸測試仍以 tools/epubcheck-5.4.0/ 及 Java 驗證產物。WebView2 不隨 ZIP 提供。bundle.active=false，未設定安裝包及簽章。
+舊 Tauri／WebView2 CDP 測試保留於 tests/legacy-tauri/ 作歷史參考，不是 0.2.0 驗收入口；原存檔／匯入／格式檢查／CLI／連結／取代案例由 runtime-*、Rust 整合測試及對應 *-ui 測試接手。Playwright 輸入及合成組字不代表真實中文 IME 驗收。
 
-本機產物統一放 release/<版本>/，EXE、ZIP 與 SHA256 直接放在同層，不增加語言或平台目錄，平台／架構以檔名區分；dist/ 專供 Vite。打包保留第三方授權與使用說明，解壓後核對雜湊。commit、push、tag 與發布須有當前任務授權。測試截圖與資料置於忽略的 test-results/；結果見 [V1 驗證紀錄](v1-validation.md)。
+## 程序與資料
 
-## 官方依據
+正常啟動會開啟預設瀏覽器；--no-browser 改為輸出啟動網址，供自動化使用。網址片段包含暫時驗證金鑰，不可記錄或分享；載入後立即移除片段，重新整理由 sessionStorage 重連。服務只綁定 127.0.0.1 隨機埠，拒絕錯誤 Host／Origin，RPC 必須有金鑰；靜態資源僅能讀取編譯時嵌入的檔案。
 
-- [Tauri 命令](https://v2.tauri.app/develop/calling-rust/)、[資源封裝](https://v2.tauri.app/develop/resources/)。
-- [ProseMirror 文件](https://prosemirror.net/docs/)。
-- [EPUBCheck 5.4.0](https://github.com/w3c/epubcheck/releases/tag/v5.4.0)、[EPUB 3.3](https://www.w3.org/TR/epub-33/)。
+一個服務只接受一個 WebSocket 編輯連線；關閉或離開後約 45 秒退出，重新整理可重連。按結束程式依序處理未儲存內容、草稿及偏好後退出。瀏覽器原生離開提醒無法自訂；異常中斷只保證已完成寫入的草稿，重要內容仍需自行儲存。
 
-本機打包：powershell -NoProfile -ExecutionPolicy Bypass -File tools/package-windows.ps1；完成後執行 node tests/release-smoke.mjs（需先由 fixture 範例生成 test-results/fixture.frontbook）。
-
-## 補充驗收命令
-
-先啟動 Vite，可執行 node tests/ime-history.mjs 與 node tests/editor-acceptance.mjs。Linux 使用 cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol 建置，再安裝 cargo install tauri-driver --locked 與原生 webkit2gtk-driver、xvfb、xauth，以 FRONTBOOK_LINUX_EXE 指定程式後執行 python3 tests/linux-webdriver.py。實際環境、資料往返及閱讀器結果見 [補充驗收](acceptance-2026-12-02.md)。
-
-Windows 可攜產物預設放 release/<版本>/；例如 release/0.1.0/frontbook.exe。ZIP 解壓後直接包含執行檔、說明及授權，不另包平台資料夾。tests/export-no-java.mjs 會啟動隔離的 Windows EXE 並排除 PATH 中的 Java；需於原生存檔對話框選擇工具輸出的隔離路徑。
+偏好及 recovery.frontbook 位於系統本機資料目錄 tw.frontbook.prototype/，沿用舊版草稿位置。FRONTBOOK_DATA_DIR 可指定其他資料目錄（含可攜使用）；測試一定隔離資料。FRONTBOOK_TEST_DATA_DIR、FRONTBOOK_TEST_DIALOGS（JSON 路徑／null 佇列）及 FRONTBOOK_TEST_IDLE_SECONDS 僅在 debug 有效；正式版不接受腳本對話框替身。偏好由 Rust 保存，可跨隨機埠及瀏覽器工作階段沿用；舊 WebView 的介面偏好不自動搬移，書籍及復原格式相容。
 
 ## 授權與發布
 
-GitHub Release 每個平台／架構只上傳可攜 ZIP，不上傳 `.sha256`；本機保留校驗檔，發布後以 GitHub 附件的 SHA256 核對。ZIP 根目錄只放 frontbook.exe、操作說明.md、LICENSE 與 third-party-licenses/；原始碼連結併入操作說明，套件清單放在授權資料夾。開發與驗收紀錄留在原始碼。GitHub 自動提供的 Source code 封裝保留。上傳時明確指定 ZIP 路徑，不使用整個目錄或萬用字元。
+GPL-3.0-or-later；保留原始碼連結與第三方授權。commit、push、tag、release 須有當前任務授權。GitHub 每平台／架構只上傳 ZIP，不上傳 SHA256 獨立附件；本機保留校驗檔，與 GitHub 附件雜湊比對。沒有程式變更時維持版號，實際程式變更須升版。不自行設定簽章或憑證。
 
-專案授權為 GPL-3.0-or-later。GitHub 使用 SamLaio/frontBook；首個公開版本為 v0.1.0。發行前完成介面巡查、前端／Rust 檢查與 Windows 原生測試，commit 後才 push 並建立對應 tag 的 release。可攜包包含 LICENSE、對應原始碼連結及第三方授權。
+## 官方依據
 
-## 0.1.2 匯入與啟動驗收
-
-`cargo test --manifest-path src-tauri/Cargo.toml --all-targets` 涵蓋圖片封面、固定圖片頁、真正固定版面正文拒絕、逐頁覆寫與完整 token 判斷，以及命令列路徑解析。以 Tauri debug 建置後，執行 `node tests/cli-desktop.mjs` 可驗證真實啟動參數、中文／空白路徑、取消及確認匯入、專案開啟與錯誤參數。可用 `FRONTBOOK_CLI_EPUB` 指定本機 EPUB 作隔離驗收；來源檔只讀，不提交書籍內容。
+[Axum](https://docs.rs/axum/0.8/axum/)、[rfd](https://docs.rs/rfd/0.18/rfd/)、[webbrowser](https://docs.rs/webbrowser/latest/webbrowser/)、[ProseMirror](https://prosemirror.net/docs/)、[EPUB 3.3](https://www.w3.org/TR/epub-33/)。

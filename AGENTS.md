@@ -2,7 +2,7 @@
 
 ## 專案定位
 - 本專案為中文 EPUB 3 所見即所得編輯軟體，以 Windows、macOS、Linux 共用原始碼為目標，Windows 優先驗證；目前支援新書及無 DRM 的 EPUB 2／3 流式書籍匯入；匯入範圍與驗收見 docs/epub-import.md。
-- 已選定 Rust 核心＋Tauri 2＋ProseMirror；介面採 TypeScript／HTML／CSS。Windows 採 WebView2、macOS 採 WKWebView、Linux 採 WebKitGTK。現有程式已具備新書編輯、專案儲存、復原與 EPUB 匯出；Windows 及 WSL2 Ubuntu Linux 已建置；Linux 已完成原生 WebKitGTK 基本操作，完整驗收狀態見 tasks/todo.md。
+- 0.2.0 採 Rust 核心＋現有瀏覽器＋ProseMirror，介面為 TypeScript／HTML／CSS；Rust 內嵌前端並提供僅限 127.0.0.1 的驗證服務，以 rfd 提供原生檔案對話框。不再依賴 Tauri 或 WebView2。架構與驗收見 spec/browser-runtime.md；src-tauri 目錄名稱暫保留以維持既有核心路徑。Windows 優先驗證，其他系統須另行建置及實測。
 - 遵循 spec/cross-platform.md：核心不綁定 Windows API，系統整合集中處理，路徑使用平台適用 API，快捷鍵與字型支援平台差異。支援某平台前須完成該平台的建置與編輯實測。
 - Cargo 設定位於 src-tauri/Cargo.toml，前端設定位於 package.json；GitHub 目標為 SamLaio/frontBook；遠端操作依當前任務授權執行，不自行擴充功能範圍。
 - 使用者提供的功能規劃屬產品願景，不代表功能已完成；實作前另行確認範圍及驗收條件。
@@ -40,9 +40,9 @@
 - 使用者已授權：更新、建置或打包遇到 frontBook 開著並占用執行檔時，自行關閉該專案的 frontBook 視窗後繼續，不再詢問。優先正常關閉；若有未儲存內容，先保存或保留有效復原資料，不直接放棄唯一原稿。不關閉無關程式。
 
 ## Windows EXE／macOS App／Linux 產物產出前版本檢查
-- 目前產出 Windows EXE，安裝包及簽章尚未設定，bundle.active 為 false。
+- 目前產出 Windows EXE，安裝包及簽章尚未設定；可攜包不含瀏覽器引擎，解壓全部檔案總大小不得超過 100000000 bytes，由打包腳本強制檢查。
 - macOS App 尚未建置，Linux 已完成 WSL2 Ubuntu debug 原生建置及隔離 Xvfb 操作；各平台與 CPU 架構分別產出並記錄驗證，不將 Windows 結果當作跨平台通過。
-- 核對 src-tauri/Cargo.toml、src-tauri/tauri.conf.json 與 package.json 的版本一致；鎖定檔隨對應套件管理器更新並追蹤。
+- 核對 src-tauri/Cargo.toml 與 package.json 的版本一致；鎖定檔隨對應套件管理器更新並追蹤。
 - 區分同一發布來源的重建、尚未發布的本機測試版、已發布後的新內容。正式發布的程式變更須提升版本，不覆蓋舊正式版本代表新程式；使用者明確版本指示優先。
 - 匯出 EPUB 為書籍內容產物，不直接套用應用程式版本；依使用者指示，匯出直接由 Rust 產生，產生 EPUB 後必須通過內建「格式檢查」，檢查實際封裝、結構、參照與資源，不依賴 Java 或外部 EPUBCheck。EPUBCheck 5.4.0 僅作開發回歸驗證。
 

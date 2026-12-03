@@ -4,8 +4,8 @@ import {editToc} from './toc-dialog';
 import {reviewImport} from './import-dialog';
 import { chooseLink } from './link-dialog';
 import { initializeToolbarIcons } from './toolbar-icons';
-import { invoke, isTauri } from '@tauri-apps/api/core';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { invoke, hasBackend, localService } from './transport';
+import {preferences,flushPreferences} from './preferences';
 import { NodeSelection } from 'prosemirror-state';
 import { BookEditor, normalizeDocument } from './editor-controller';
 import { BookHistory, blankDocument, moveChapter, newBook, newId, removeChapter, preservesTargets, type Asset, type Book, type DocNode } from './book-state';
@@ -25,13 +25,13 @@ initializeTheme(el<HTMLSelectElement>('theme'),el<HTMLIFrameElement>('preview-fr
 // UI em values use a fixed 16 px base; existing book files retain their px model.
 const sourceFontInput=el<HTMLInputElement>('source-font-size');
 let sourceFontSize=0.8125;
-try { const saved=Number(localStorage.getItem('frontbook.sourceFontSize'));if(Number.isFinite(saved)&&saved>=0.5&&saved<=2)sourceFontSize=saved; } catch { /* 偏好不可讀時使用預設。 */ }
+try { const saved=Number(preferences.getItem('frontbook.sourceFontSize'));if(Number.isFinite(saved)&&saved>=0.5&&saved<=2)sourceFontSize=saved; } catch { /* 偏好不可讀時使用預設。 */ }
 sourceFontInput.value=String(sourceFontSize);
 el('source-code').style.fontSize=`${sourceFontSize*16}px`;
 sourceFontInput.addEventListener('input',()=>{
   const value=Number(sourceFontInput.value);if(!Number.isFinite(value)||value<0.5||value>2)return;
   el('source-code').style.fontSize=`${value*16}px`;
-  try { localStorage.setItem('frontbook.sourceFontSize',String(value)); } catch { /* 不影響書籍或目前畫面。 */ }
+  try { preferences.setItem('frontbook.sourceFontSize',String(value)); } catch { /* 不影響書籍或目前畫面。 */ }
 });
 let history=new BookHistory(newBook());let chapterId=history.current.chapters[0].id;
 let revision=0,busy=false;let savedBook:Book|null=history.current;let path:string|null=null;let mode='design';
@@ -68,7 +68,7 @@ async function run(task:()=>Promise<void>|void){if(busy)return;if(editor.composi
 const locations=book().chapters.filter((chapter,index)=>text.includes(chapter.id)||text.includes(chapter.title)||text.includes(`EPUB/text/${chapterFilename(index)}`));
 el('validation-locations').replaceChildren(...locations.map(chapter=>button(`前往：${chapter.title}`,()=>switchChapter(chapter.id))));
 if(text.includes('書名與作者')){panels.showTab('settings');openProperties('book-info-dialog');el<HTMLInputElement>(book().metadata.title.trim()?'author':'title').focus();}}finally{setBusy(false);}}
-function desktop(){if(!isTauri())throw new Error('此操作需要桌面版。瀏覽器只提供編輯測試，不會假裝已存檔。');}
+function desktop(){if(!hasBackend())throw new Error('請先執行 frontbook.exe，再使用本機讀寫檔案功能。');}
 function bind(id:string,task:()=>Promise<void>|void){const b=el(id);b.addEventListener('mousedown',event=>event.preventDefault());b.addEventListener('click',()=>void run(task));}
 function commit(next:Book,group='',before?:object){
   if(next===book())return;
@@ -134,7 +134,7 @@ function applyAppearance(){
 }
 function switchChapter(id:string,view='design'){history.boundary();chapterId=id;editor.load(currentChapter().document);contexts.set(book(),{chapterId,selection:editor.view.state.selection.toJSON()});el<HTMLSelectElement>('source-type').value='xhtml';renderAll();return showMode(view);}
 function queueRecovery(){
-  if(!isTauri()||recoveryProtected)return;clearTimeout(recoveryTimer);
+  if(!hasBackend()||recoveryProtected)return;clearTimeout(recoveryTimer);
   recoveryTimer=setTimeout(()=>{const snapshot=book();recoveryQueue=recoveryQueue.catch(()=>{}).then(()=>invoke('save_recovery',{book:snapshot})).then(()=>{recoveryFailed=false;renderStatus();}).catch(error=>{recoveryFailed=true;renderStatus();message(`自動復原寫入失敗，請立即手動儲存：${String(error)}`);});},700);
 }
 async function drainRecovery(){clearTimeout(recoveryTimer);await recoveryQueue;}
@@ -289,9 +289,27 @@ window.addEventListener('frontbook-images',event=>void run(async()=>{
   }
 }));
 window.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='f'){event.preventDefault();if(!busy&&!editor.composing)openSearch();}else if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();void run(()=>save(event.shiftKey).then(()=>{}));}});
-window.addEventListener('beforeunload',event=>{if(dirty())event.preventDefault();});
-if(isTauri()){
-  void getCurrentWindow().onCloseRequested(event=>{event.preventDefault();void run(async()=>{if(!await canLeave())return;await drainRecovery();if(!recoveryProtected)await invoke('clear_recovery');await getCurrentWindow().destroy();});});
-  void run(async()=>{const recovery=await invoke<Book|null>('get_recovery');if(recovery){recoveryProtected=true;const result=await dialog('找到自動復原資料',`要復原「${recovery.metadata.title}」嗎？原始專案不會被覆寫，復原後請另存。`,['復原','捨棄']);if(result.choice==='復原'){recoveryProtected=false;await loadBook(recovery,null,false);message('已復原，請儲存到新檔案。');}else if(result.choice==='捨棄'){await invoke('clear_recovery');recoveryProtected=false;}else message('復原資料已保留；在處理前不寫入新的自動復原。');} const startup=await invoke<string|null>('take_startup_file');if(startup)await openBook(startup); });
-}else message('瀏覽器編輯測試模式；儲存、開啟與 EPUB 匯出請使用桌面版。');
+let closing=false;
+window.addEventListener('beforeunload',event=>{if(!closing&&dirty())event.preventDefault();});
+bind('quit-app',async()=>{desktop();if(!await canLeave())return;await drainRecovery();await flushPreferences();if(!recoveryProtected)await invoke('clear_recovery');await invoke('shutdown');closing=true;document.querySelectorAll<HTMLElement>('header,main,.project-bar').forEach(node=>node.hidden=true);document.body.append(Object.assign(document.createElement('p'),{textContent:'frontBook 已結束，可以關閉此分頁。'}));});
+window.addEventListener('frontbook-disconnected',()=>{if(!closing){setBusy(true);message('本機程式已停止或連線中斷。請重新執行 frontbook.exe；目前畫面內容仍保留。');}});
+window.addEventListener('frontbook-preference-error',()=>message('介面偏好無法儲存，書籍內容未受影響。'));
+el('quit-app').hidden=!localService;
+if(hasBackend()){
+
+  void run(async()=>{
+    let resume=true;
+    const recovery=await invoke<Book|null>('get_recovery');
+    if(recovery){
+      recoveryProtected=true;
+      const result=await dialog('找到自動復原資料',`要復原「${recovery.metadata.title}」嗎？原始專案不會被覆寫，復原後請另存。`,['復原','捨棄']);
+      if(result.choice==='復原'){await invoke('prepare_recovery');resume=false;recoveryProtected=false;await loadBook(recovery,null,false);message('已復原，請儲存到新檔案。');}
+      else if(result.choice==='捨棄'){await invoke('clear_recovery');recoveryProtected=false;}
+      else {resume=false;message('復原資料已保留；在處理前不寫入新的自動復原。');}
+    }
+    const startup=await invoke<string|null>('take_startup_file');
+    if(startup)await openBook(startup);
+    else if(resume){const previous=await invoke<{book:Book;path:string}|null>('resume_session');if(previous){await loadBook(previous.book,previous.path,true);message('已重新連線至目前專案。');}}
+  });
+}else message('介面測試模式；請執行 frontbook.exe 以啟用本機儲存、開啟與匯出。');
 if(import.meta.env.DEV)Object.defineProperty(window,'__frontbook',{value:{snapshot:()=>({book:book(),document:editor.view.state.doc.toJSON(),revision,composing:editor.composing,selection:{from:editor.view.state.selection.from,to:editor.view.state.selection.to}})}});

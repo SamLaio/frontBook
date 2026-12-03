@@ -1,0 +1,28 @@
+import {chromium,webkit} from 'playwright';import assert from 'node:assert/strict';import {startRuntime,ready} from './runtime-helpers.mjs';
+import {mkdtemp,copyFile,readFile} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join,resolve} from 'node:path';import {createHash} from 'node:crypto';import {setTheme,setMetadata} from './ui-helpers.mjs';
+const hash=async path=>createHash('sha256').update(await readFile(path)).digest('hex');
+for(const engine of [chromium,webkit]){
+ const profile=await mkdtemp(join(tmpdir(),'frontbook-flow-'));const input=join(profile,'原稿 專案.frontbook'),saved=join(profile,'另存 專案.frontbook'),epub=join(profile,'來源 電子書.epub'),output=join(profile,'編輯 成品.epub'),imported=join(profile,'匯入 專案.frontbook');
+ await copyFile('test-results/fixture.frontbook',input);await copyFile('test-results/import-fixtures/EPUB3-原目錄.epub',epub);const original=await hash(input),source=await hash(epub);
+ const runtime=await startRuntime({profile,startup:input,dialogs:[saved,resolve('src-tauri/icons/icon.png'),epub,epub,epub,output,imported,null,saved]});const browser=await engine.launch();const errors=[];
+ try{
+  const page=await browser.newPage({viewport:{width:1440,height:1000}});page.on('pageerror',e=>errors.push(e.message));await page.goto(runtime.url);await ready(page);await page.waitForFunction(()=>document.querySelector('#save-status').textContent.includes('已儲存'));
+  const editor=page.locator('.ProseMirror');await editor.focus();await page.keyboard.press('Control+End');await page.keyboard.insertText('本機瀏覽器編輯𠮷😀');await page.keyboard.press('Control+s');await page.waitForFunction(()=>document.querySelector('#message').textContent.includes('專案已儲存'));assert.equal(await hash(input+'.bak'),original);
+  await page.locator('#save-as').click();await ready(page);assert.ok(JSON.parse(await readFile(saved,'utf8')).chapters.length>=2);
+  await editor.focus();await page.keyboard.press('Control+End');await page.locator('#insert-image').click();await ready(page);assert.ok(await editor.locator('img').count()>0);await editor.locator('img').last().click({button:'right'});await page.locator('#image-alt').fill('本機測試圖片');await page.locator('#apply-image').click();
+  await editor.focus();await page.keyboard.press('Control+End');await page.locator('#insert-table').click();await page.locator('#create-table').click();await editor.locator('th p').last().click();await page.keyboard.insertText('表格測試');
+  await page.locator('#vertical').click();assert.equal(await editor.evaluate(e=>getComputedStyle(e).writingMode),'vertical-rl');await page.locator('#horizontal').click();
+  await page.locator('#preview').click();await page.locator('#preview-frame').contentFrame().locator('table').waitFor();await page.locator('#code').click();await page.waitForFunction(()=>document.querySelector('#source-code').textContent.includes('<html'));await page.locator('#side-files').click();await page.locator('#style-files summary').click();await page.locator('#open-css').click();await ready(page);await page.locator('#chapters button').first().click();await ready(page);assert.equal(await page.locator('#source-type').inputValue(),'xhtml');
+  await page.locator('#design').click();await page.keyboard.press('Control+f');await page.locator('#search-query').fill('本機瀏覽器');await page.locator('#search-query').press('Enter');await page.locator('#search-results .search-hit').first().click();await page.locator('#replace-text').fill('本機服務');await page.locator('#replace-current').click();await ready(page);await page.locator('#undo').click();await page.locator('#redo').click();
+  await page.locator('#side-toc').click();await page.locator('#side-edit-toc').click();await page.locator('#toc-dialog').waitFor();await page.locator('#toc-cancel').click();await ready(page);
+  await page.locator('#save-book').click();await ready(page);await setTheme(page,'night');await page.locator('#side-settings').click();await page.locator('#source-font-size').fill('1.25');await page.waitForTimeout(150);await page.reload();await ready(page);assert.equal(await page.locator('#theme').inputValue(),'night');assert.equal(await page.locator('#source-font-size').inputValue(),'1.25');
+  await page.locator('#open-book').click();await page.locator('#import-accept:not([disabled])').waitFor({timeout:120000});await page.locator('#import-cancel').click();await ready(page);assert.ok((await editor.textContent()).includes('本機服務'));
+  await page.locator('#open-book').click();await page.locator('#import-accept:not([disabled])').waitFor({timeout:120000});await page.locator('#import-accept').click();await ready(page);assert.equal(await page.locator('#title').inputValue(),'匯入測試');
+  await page.locator('#export-book').click();await ready(page);assert.match(await page.locator('#message').textContent(),/保護原稿/);assert.equal(await hash(epub),source);
+  await page.locator('#export-book').click();await ready(page);assert.equal((await readFile(output)).readUInt32LE(0),0x04034b50);
+  await page.locator('#save-book').click();await ready(page);assert.equal(JSON.parse(await readFile(imported,'utf8')).schema_version,2);
+  await page.locator('#save-as').click();await ready(page);assert.ok((await page.locator('#save-status').textContent()).includes(imported));
+  await page.locator('#open-book').click();await ready(page);assert.ok((await editor.textContent()).includes('本機服務'));await page.locator('#check-format').click();await page.waitForFunction(()=>document.querySelector('#validation-result').textContent.includes('格式檢查通過'));
+  assert.deepEqual(errors,[]);await page.locator('#quit-app').click();await runtime.exited();console.log(engine.name(),'本機服務完整檔案與編輯流程通過');
+ }finally{await browser.close();await runtime.stop();}
+}

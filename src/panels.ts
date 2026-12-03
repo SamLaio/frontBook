@@ -1,8 +1,9 @@
+import {preferences} from './preferences';
 export function initializePanels(){
  const main=document.querySelector<HTMLElement>('main')!,left=document.querySelector<HTMLElement>('.book-panel')!,right=document.querySelector<HTMLElement>('.inspector')!;
  const defaults={left:Math.max(180,Math.min(300,innerWidth*.22)),right:Math.max(200,Math.min(290,innerWidth*.22)),leftHidden:false,rightHidden:false};let state={...defaults};
- try{const value=JSON.parse(localStorage.getItem('frontbook.panels')??'null');if(value){for(const side of ['left','right'] as const){if(Number.isFinite(value[side]))state[side]=Math.max(160,Math.min(520,value[side]));state[`${side}Hidden`]=value[`${side}Hidden`]===true;}}}catch{}
- const save=()=>{try{localStorage.setItem('frontbook.panels',JSON.stringify(state));}catch{}};
+ try{const value=JSON.parse(preferences.getItem('frontbook.panels')??'null');if(value){for(const side of ['left','right'] as const){if(Number.isFinite(value[side]))state[side]=Math.max(160,Math.min(520,value[side]));state[`${side}Hidden`]=value[`${side}Hidden`]===true;}}}catch{}
+ const save=()=>{try{preferences.setItem('frontbook.panels',JSON.stringify(state));}catch{}};
  const layout=document.createElement('div');layout.id='layout-controls';layout.setAttribute('aria-label','介面配置');const layoutLabel=document.createElement('span');layoutLabel.textContent='介面配置';layout.append(layoutLabel);document.querySelector('.project-bar')!.append(layout);
  const handles={} as Record<'left'|'right',HTMLDivElement>,toggles={} as Record<'left'|'right',HTMLButtonElement>;
  function render(){for(const side of ['left','right'] as const){main.style.setProperty(`--${side}-width`,`${state[side]}px`);main.classList.toggle(`hide-${side}`,state[`${side}Hidden`]);(side==='left'?left:right).hidden=state[`${side}Hidden`];handles[side].hidden=state[`${side}Hidden`];handles[side].setAttribute('aria-valuenow',String(Math.round(state[side])));toggles[side].setAttribute('aria-pressed',String(!state[`${side}Hidden`]));toggles[side].title=`${state[`${side}Hidden`]?'顯示':'隱藏'}${side==='left'?'左':'右'}側面板`;}}

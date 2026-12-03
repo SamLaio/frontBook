@@ -1,4 +1,4 @@
-import {invoke} from '@tauri-apps/api/core';
+import {invoke} from './transport';
 import type {ImportIssue} from './book-state';
 export interface ImportStatus{id:string;state:string;phase:string;source_name:string;roots:string[];issues:ImportIssue[];title:string;author:string;version:string;chapters:number;images:number;toc_items:number;preview:string}
 export function reviewImport(id:string):Promise<boolean>{

@@ -1,6 +1,6 @@
 {
   "name": "frontbook-prototype",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,11 +8,11 @@
     "build": "tsc --noEmit && vite build",
     "test": "node --import tsx --test tests/*.test.ts",
     "test:browser": "node tests/browser.mjs",
-    "test:desktop": "node tests/desktop.mjs",
-    "tauri": "tauri"
+    "test:desktop": "node tests/runtime-smoke.mjs && node tests/runtime-flow.mjs && node tests/runtime-security.mjs && node tests/runtime-recovery.mjs && node tests/runtime-cli.mjs && node tests/runtime-reload-recovery.mjs",
+    "build:desktop": "npm run build && cargo build --manifest-path src-tauri/Cargo.toml --release",
+    "dev:desktop": "npm run build && cargo run --manifest-path src-tauri/Cargo.toml --"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2",
     "prettier": "3.10.1",
     "prosemirror-commands": "^1",
     "prosemirror-history": "^1",
@@ -23,7 +23,6 @@
     "prosemirror-view": "^1"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2",
     "@types/node": "^24",
     "playwright": "^1",
     "tsx": "^4",

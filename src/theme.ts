@@ -1,3 +1,4 @@
+import {preferences} from './preferences';
 type Theme = 'day' | 'book' | 'night';
 const storageKey = 'frontbook.theme';
 
@@ -15,7 +16,7 @@ export function themePreview(frame: HTMLIFrameElement) {
 
 export function initializeTheme(select: HTMLSelectElement, frame: HTMLIFrameElement) {
   let theme: Theme = 'book';
-  try { const saved=localStorage.getItem(storageKey); if (saved === 'night' || saved === 'day') theme = saved; } catch { /* 儲存不可用時仍可切換。 */ }
+  try { const saved=preferences.getItem(storageKey); if (saved === 'night' || saved === 'day') theme = saved; } catch { /* 儲存不可用時仍可切換。 */ }
   const apply = (value: Theme) => {
     document.documentElement.dataset.theme = value;
     select.value = value;
@@ -25,6 +26,6 @@ export function initializeTheme(select: HTMLSelectElement, frame: HTMLIFrameElem
   select.addEventListener('change', () => {
     const value: Theme = select.value === 'night' ? 'night' : select.value === 'day' ? 'day' : 'book';
     apply(value);
-    try { localStorage.setItem(storageKey, value); } catch { /* 不影響書籍存檔。 */ }
+    try { preferences.setItem(storageKey, value); } catch { /* 不影響書籍存檔。 */ }
   });
 }
