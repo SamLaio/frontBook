@@ -175,7 +175,10 @@ fn import_preview(book: &Book) -> String {
     };
     html = html.replace(
         "</head>",
-        &format!("<style>{}</style></head>", crate::epub::css(book)),
+        &format!(
+            "<style>{}</style></head>",
+            crate::epub::book_css(book, true)
+        ),
     );
     for asset in &book.assets {
         html = html.replace(

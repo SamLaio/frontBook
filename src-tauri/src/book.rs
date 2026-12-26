@@ -11,6 +11,12 @@ pub struct Book {
     pub metadata: Metadata,
     pub vertical: bool,
     pub styles: Styles,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_css: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub font_family: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<EmbeddedFont>,
     pub chapters: Vec<Chapter>,
     pub assets: Vec<Asset>,
     pub cover_id: Option<String>,
@@ -93,6 +99,15 @@ fn default_true() -> bool {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct EmbeddedFont {
+    pub family: String,
+    pub weight: String,
+    pub style: String,
+    pub mime: String,
+    pub data: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Asset {
     pub id: String,
     pub name: String,
@@ -143,6 +158,16 @@ pub fn valid_id(value: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
+pub fn valid_paragraph_class(value: &str) -> bool {
+    value.len() <= 256
+        && value.split(' ').all(|class| {
+            !class.is_empty()
+                && !class.starts_with("ProseMirror")
+                && class
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        })
+}
 impl Default for Book {
     fn default() -> Self {
         Self::new()
@@ -166,6 +191,9 @@ impl Book {
                 isbn: String::new(),
             },
             vertical: false,
+            custom_css: None,
+            font_family: String::new(),
+            fonts: vec![],
             styles: Styles {
                 font_size: 20.0,
                 line_height: 1.9,
@@ -188,6 +216,9 @@ impl Book {
         }
     }
     pub fn validate(&self, exporting: bool) -> Result<(), String> {
+        if let Some(css) = &self.custom_css {
+            crate::format_check::validate_css(css)?;
+        }
         for text in [
             &self.metadata.title,
             &self.metadata.author,
@@ -237,13 +268,26 @@ impl Book {
             .into_iter()
             .map(str::to_string)
             .collect::<HashSet<_>>();
+        if !self.font_family.is_empty() && !valid_font_family(&self.font_family) {
+            return Err("全書字型名稱無效。".into());
+        }
+        let mut font_bytes = 0;
+        for (index, font) in self.fonts.iter().enumerate() {
+            font_bytes += font.bytes()?.len();
+            if font_bytes > MAX_FONTS_BYTES {
+                return Err("嵌入字型合計不可超過 50 MiB。".into());
+            }
+            ids.insert(format!("font-{index}"));
+        }
         let mut asset_ids = HashSet::new();
         for asset in &self.assets {
-            if !valid_id(&asset.id) || !asset_ids.insert(asset.id.as_str()) {
+            if !valid_id(&asset.id)
+                || !asset_ids.insert(asset.id.as_str())
+                || !ids.insert(asset.id.clone())
+            {
                 return Err("圖片識別碼重複或無效。".into());
             }
             asset.bytes()?;
-            ids.insert(asset.id.clone());
         }
         if let Some(cover) = &self.cover_id {
             if !asset_ids.contains(cover.as_str()) {
@@ -393,6 +437,7 @@ fn validate_node(
             "id",
             "style",
             "indent",
+            "font_family",
             "font_size",
             "line_height",
             "spacing",
@@ -402,6 +447,7 @@ fn validate_node(
             "level",
             "toc",
             "indent",
+            "font_family",
             "font_size",
             "line_height",
             "spacing",
@@ -418,6 +464,13 @@ fn validate_node(
     };
     if node.attrs.keys().any(|key| !keys.contains(&key.as_str())) {
         return Err("節點包含不支援的屬性。".into());
+    }
+    if node
+        .attrs
+        .get("font_family")
+        .is_some_and(|v| !v.is_null() && !v.as_str().is_some_and(valid_font_family))
+    {
+        return Err("段落字型名稱無效。".into());
     }
     if block
         || matches!(
@@ -452,8 +505,8 @@ fn validate_node(
     {
         return Err("儲存格的表頭或內容設定無效。".into());
     }
-    if node.kind == "paragraph" && !["body", "quote", "poem"].contains(&node.attr("style")) {
-        return Err("未知的段落樣式。".into());
+    if node.kind == "paragraph" && !valid_paragraph_class(node.attr("style")) {
+        return Err("段落 class 必須使用字母、數字、底線或連字號，多個名稱以空格分隔。".into());
     }
     if matches!(node.kind.as_str(), "paragraph" | "heading")
         && node.attrs.get("indent").is_some_and(|value| {
@@ -533,6 +586,18 @@ fn validate_node(
         return Err("區塊不可帶有行內標記。".into());
     }
     for mark in &node.marks {
+        if mark.kind == "fontFamily" {
+            if mark.attrs.len() != 1
+                || !mark
+                    .attrs
+                    .get("font_family")
+                    .and_then(Value::as_str)
+                    .is_some_and(valid_font_family)
+            {
+                return Err("行內字型名稱無效。".into());
+            }
+            continue;
+        }
         if !matches!(mark.kind.as_str(), "strong" | "em" | "underline" | "link") {
             return Err("不支援的文字標記。".into());
         }
@@ -556,6 +621,96 @@ fn validate_node(
     }
     Ok(())
 }
+pub const MAX_FONT_BYTES: usize = 20 * 1024 * 1024;
+pub const MAX_FONTS_BYTES: usize = 50 * 1024 * 1024;
+
+fn font_char(c: char) -> bool {
+    c.is_alphanumeric() || " -_.+".contains(c)
+}
+
+pub fn valid_font_family(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 1024
+        && value.split(',').all(|name| {
+            let name = name.trim_matches(' ');
+            let name = ['"', '\'']
+                .into_iter()
+                .find_map(|q| name.strip_prefix(q)?.strip_suffix(q))
+                .unwrap_or(name);
+            !name.trim().is_empty() && name.chars().all(font_char)
+        })
+}
+
+pub fn font_mime(data: &[u8]) -> Option<&'static str> {
+    if data.len() < 12 || data.len() > MAX_FONT_BYTES {
+        return None;
+    }
+    let number =
+        |offset: usize| u32::from_be_bytes(data[offset..offset + 4].try_into().unwrap()) as usize;
+    let (mime, header, record) = match &data[..4] {
+        b"\0\x01\0\0" | b"true" => ("font/ttf", 12, 16),
+        b"OTTO" => ("font/otf", 12, 16),
+        b"wOFF" => ("font/woff", 44, 20),
+        b"wOF2" => ("font/woff2", 48, 0),
+        _ => return None,
+    };
+    let web = header != 12;
+    if web
+        && (data.len() <= header
+            || number(8) != data.len()
+            || !(12..=MAX_FONTS_BYTES).contains(&number(16)))
+    {
+        return None;
+    }
+    let offset = if web { 12 } else { 4 };
+    let count = u16::from_be_bytes([data[offset], data[offset + 1]]) as usize;
+    let end = header + count * record;
+    if count == 0 || end > data.len() {
+        return None;
+    }
+    if record == 0 {
+        // WOFF2 使用可變長度目錄，僅檢查最小目錄與壓縮資料範圍。
+        return (number(20) > 0 && number(20) <= (data.len() - header).saturating_sub(count))
+            .then_some(mime);
+    }
+    for entry in (header..end).step_by(record) {
+        let pos = entry + if web { 4 } else { 8 };
+        let start = number(pos);
+        if start < end
+            || start > data.len()
+            || number(pos + 4) > data.len() - start
+            || (web && number(pos + 4) > number(pos + 8))
+        {
+            return None;
+        }
+    }
+    Some(mime)
+}
+
+impl EmbeddedFont {
+    pub fn valid_descriptor(&self) -> bool {
+        self.family.len() <= 1024
+            && !self.family.trim().is_empty()
+            && self.family.chars().all(font_char)
+            && matches!(self.style.as_str(), "normal" | "italic" | "oblique")
+            && (matches!(self.weight.as_str(), "normal" | "bold")
+                || self
+                    .weight
+                    .parse::<u16>()
+                    .is_ok_and(|n| (1..=1000).contains(&n) && self.weight == n.to_string()))
+    }
+    pub fn bytes(&self) -> Result<Vec<u8>, String> {
+        if !self.valid_descriptor() || self.data.len() > MAX_FONT_BYTES.div_ceil(3) * 4 {
+            return Err("嵌入字型設定無效或超過 20 MiB。".into());
+        }
+        let bytes = STANDARD.decode(&self.data).map_err(|_| "字型編碼損毀。")?;
+        if font_mime(&bytes) != Some(self.mime.as_str()) {
+            return Err("字型內容損毀或與媒體類型不符。".into());
+        }
+        Ok(bytes)
+    }
+}
+
 impl Asset {
     pub fn bytes(&self) -> Result<Vec<u8>, String> {
         if self.data.len() > 28_000_000 {

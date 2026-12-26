@@ -1,18 +1,21 @@
 use cssparser::{Delimiter, ParseError, Parser, Token};
 use std::collections::BTreeMap;
+type Declaration = (String, String, bool);
 #[derive(Clone, Debug)]
 struct Rule {
     selector: String,
-    values: Vec<(String, String, bool)>,
+    values: Vec<Declaration>,
 }
 #[derive(Default)]
 pub struct Styles {
     rules: Vec<Rule>,
+    pub faces: Vec<(String, Vec<Declaration>)>,
     pub warnings: Vec<String>,
 }
 #[derive(Clone, Debug)]
 pub struct Computed {
     pub font: f64,
+    pub family: String,
     pub line: f64,
     pub spacing: f64,
     pub indent: f64,
@@ -27,6 +30,7 @@ impl Default for Computed {
     fn default() -> Self {
         Self {
             font: 20.,
+            family: String::new(),
             line: 1.9,
             spacing: 1.,
             indent: 0.,
@@ -39,7 +43,50 @@ impl Default for Computed {
         }
     }
 }
-fn declarations(text: &str) -> Vec<(String, String, bool)> {
+fn font_shorthand(value: &str, important: bool) -> Option<Vec<Declaration>> {
+    let mut p = Parser::new(value);
+    let (mut style, mut weight) = ("normal".to_string(), "normal".to_string());
+    let size = loop {
+        let start = p.position();
+        let token = p.next().ok()?.clone();
+        let word = p.slice_from(start).trim().to_ascii_lowercase();
+        match word.as_str() {
+            "normal" | "small-caps" => {}
+            "italic" | "oblique" => style = word,
+            "bold" | "bolder" | "lighter" => weight = word,
+            _ if matches!(token, Token::Number { .. }) => weight = word,
+            _ if matches!(token, Token::Dimension { .. } | Token::Percentage { .. }) => break word,
+            _ => return None,
+        }
+    };
+    let mut result = vec![
+        ("font-style".into(), style, important),
+        ("font-weight".into(), weight, important),
+        ("font-size".into(), size, important),
+    ];
+    if p.try_parse(|p| p.expect_delim('/')).is_ok() {
+        let start = p.position();
+        p.next().ok()?;
+        result.push((
+            "line-height".into(),
+            p.slice_from(start).trim().into(),
+            important,
+        ));
+    }
+    let start = p.position();
+    while p.next().is_ok() {}
+    let family = p
+        .slice_from(start)
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !crate::book::valid_font_family(&family) {
+        return None;
+    }
+    result.push(("font-family".into(), family, important));
+    Some(result)
+}
+fn declarations(text: &str) -> Vec<Declaration> {
     let mut p = Parser::new(text);
     let mut out = vec![];
     while !p.is_exhausted() {
@@ -63,6 +110,18 @@ fn declarations(text: &str) -> Vec<(String, String, bool)> {
                         parts[if parts.len() > 2 { 2 } else { 0 }].into(),
                         important,
                     ));
+                }
+            } else if key == "font-family" {
+                out.push((
+                    key,
+                    value.split_ascii_whitespace().collect::<Vec<_>>().join(" "),
+                    important,
+                ));
+            } else if key == "font" {
+                if let Some(parts) = font_shorthand(&value, important) {
+                    out.extend(parts);
+                } else {
+                    out.push((key, value, important));
                 }
             } else {
                 out.push((key, value, important));
@@ -118,7 +177,7 @@ fn specificity(selector: &str, node: roxmltree::Node) -> Option<u32> {
     Some(score)
 }
 impl Styles {
-    pub fn add(&mut self, text: &str) {
+    pub fn add(&mut self, text: &str, font_source: Option<&str>) {
         let mut p = Parser::new(text);
         let mut start = p.position();
         while !p.is_exhausted() {
@@ -141,7 +200,11 @@ impl Styles {
                     body = p.slice_from(start).to_string();
                     Ok(())
                 });
-                if parsed.is_ok() && !selectors.starts_with('@') {
+                if parsed.is_ok() && selectors.eq_ignore_ascii_case("@font-face") {
+                    if let Some(path) = font_source {
+                        self.faces.push((path.into(), declarations(&body)));
+                    }
+                } else if parsed.is_ok() && !selectors.starts_with('@') {
                     let values = declarations(&body);
                     for (key, value, _) in &values {
                         if key == "content" && !matches!(value.as_str(), "none" | "normal" | "\"\"")
@@ -150,6 +213,7 @@ impl Styles {
                                 .push("CSS 偽元素的必要內容無法轉成可編輯文字。".into());
                         }
                         if ![
+                            "font-family",
                             "font-size",
                             "line-height",
                             "text-indent",
@@ -213,6 +277,7 @@ impl Styles {
         c.spacing = 1.;
         c.tcy = false;
         for key in [
+            "font-family",
             "font-size",
             "line-height",
             "text-indent",
@@ -231,6 +296,12 @@ impl Styles {
                 continue;
             };
             match key {
+                "font-family"
+                    if !matches!(value.to_ascii_lowercase().as_str(), "inherit" | "unset")
+                        && crate::book::valid_font_family(value) =>
+                {
+                    c.family.clone_from(value)
+                }
                 "font-size" => {
                     if let Some(n) = length(value, parent.font) {
                         c.font = n;
@@ -306,13 +377,27 @@ fn length(value: &str, parent: f64) -> Option<f64> {
 mod tests {
     use super::*;
     #[test]
+    fn font_shorthand_and_fallback() {
+        let d = roxmltree::Document::parse("<p>字</p>").unwrap();
+        let mut s = Styles::default();
+        s.add("p{font:italic bold 1.2em/1.5 '書體 TC',\n\tserif}", None);
+        let c = s.apply(d.root_element(), &Computed::default());
+        assert_eq!(c.family, "'書體 TC', serif");
+        assert!(c.bold && c.italic);
+        assert_eq!(c.font, 24.);
+        assert_eq!(c.line, 1.5);
+    }
+    #[test]
     fn cascade() {
         let d = roxmltree::Document::parse(
             "<p id='p' class='body' style='text-indent:1em;font-size:24px'>字</p>",
         )
         .unwrap();
         let mut s = Styles::default();
-        s.add("p{font-size:16px}.body{text-indent:2em!important}#p{text-indent:3em}");
+        s.add(
+            "p{font-size:16px}.body{text-indent:2em!important}#p{text-indent:3em}",
+            None,
+        );
         let c = s.apply(d.root_element(), &Computed::default());
         assert_eq!(c.font, 24.);
         assert_eq!(c.indent, 2.);

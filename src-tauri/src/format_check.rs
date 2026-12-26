@@ -96,54 +96,191 @@ fn xml(data: &[u8]) -> Result<Document<'_>, (Option<u32>, String)> {
     )
     .map_err(|e| (Some(e.pos().row), format!("XML 格式錯誤：{e}")))
 }
+#[derive(Clone, Copy, PartialEq)]
+enum CssBlock {
+    Rules,
+    Declarations,
+    Value,
+    Packaged,
+}
+
+pub fn validate_css(css: &str) -> Result<(), String> {
+    if css.trim().is_empty() || css.contains("</") || css.contains('\0') {
+        return Err("CSS 不可空白或包含 HTML 結束標籤、空字元。".into());
+    }
+    let mut parser = cssparser::Parser::new(css);
+    let mut urls = Vec::new();
+    css_urls(&mut parser, &mut urls, 0, false, CssBlock::Rules).map_err(|e| {
+        let detail = match e.kind {
+            cssparser::ParseErrorKind::Custom(message) => message,
+            _ => "請檢查 CSS 的屬性、字串與括號。",
+        };
+        format!(
+            "CSS 第 {} 行：{detail}",
+            parser.current_source_location().line + 1
+        )
+    })?;
+    for (url, line, face) in urls {
+        let valid = url
+            .strip_prefix("../fonts/")
+            .or_else(|| {
+                if face {
+                    None
+                } else {
+                    url.strip_prefix("../images/")
+                }
+            })
+            .is_some_and(|file| {
+                !file.starts_with('.')
+                    && !file.is_empty()
+                    && file
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            });
+        if !valid {
+            return Err(format!(
+                "CSS 第 {line} 行：只能引用書內的 ../fonts/ 字型或 ../images/ 圖片。"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn css_urls<'i>(
     parser: &mut cssparser::Parser<'i>,
-    urls: &mut Vec<(String, u32)>,
+    urls: &mut Vec<(String, u32, bool)>,
     depth: usize,
-) -> Result<(), cssparser::ParseError<()>> {
+    in_face: bool,
+    block: CssBlock,
+) -> Result<(), cssparser::ParseError<&'static str>> {
+    use cssparser::{ParseError, Token};
     if depth > 32 {
-        return Err(cssparser::ParseError::custom(()));
+        return Err(ParseError::custom("CSS 巢狀層數超過限制。"));
     }
     let mut import = false;
-    while !parser.is_exhausted() {
+    let mut face = false;
+    let editing = block != CssBlock::Packaged;
+    let mut pending = false;
+    let mut group = false;
+    loop {
         let line = parser.current_source_location().line + 1;
-        let token = parser.next_including_whitespace_and_comments()?.clone();
+        let start = parser.position();
+        let Ok(token) = parser.next_including_whitespace_and_comments().cloned() else {
+            break;
+        };
         if token.is_parse_error() {
-            return Err(cssparser::ParseError::custom(()));
+            return Err(ParseError::custom("CSS 字串、URL 或括號語法錯誤。"));
+        }
+        if matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
+            if editing
+                && matches!(token, Token::Comment(_))
+                && !parser.slice_from(start).ends_with("*/")
+            {
+                return Err(ParseError::custom("註解缺少結尾 */。"));
+            }
+            continue;
+        }
+        if block == CssBlock::Declarations {
+            if token == Token::Semicolon {
+                pending = false;
+                continue;
+            }
+            if !pending {
+                if !matches!(token, Token::Ident(_)) || parser.expect_colon().is_err() {
+                    return Err(ParseError::custom("請使用「屬性: 值;」格式。"));
+                }
+                if parser.is_exhausted() || parser.try_parse(|p| p.expect_semicolon()).is_ok() {
+                    return Err(ParseError::custom("CSS 屬性缺少值。"));
+                }
+                pending = true;
+                continue;
+            }
+            if matches!(token, Token::Colon | Token::CurlyBracketBlock) {
+                return Err(ParseError::custom("請檢查 CSS 宣告之間是否缺少分號。"));
+            }
+        }
+        if block == CssBlock::Rules {
+            if matches!(token, Token::CurlyBracketBlock) && !pending {
+                return Err(ParseError::custom("缺少 CSS 選擇器。"));
+            }
+            pending = !matches!(token, Token::CurlyBracketBlock);
         }
         match token {
-            cssparser::Token::WhiteSpace(_) | cssparser::Token::Comment(_) => {}
-            cssparser::Token::AtKeyword(name) => {
+            Token::AtKeyword(name) => {
                 import = name.eq_ignore_ascii_case("import");
+                face = name.eq_ignore_ascii_case("font-face");
+                if editing {
+                    group = matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "media" | "supports" | "keyframes" | "layer" | "container"
+                    );
+                    if !face && !group && !name.eq_ignore_ascii_case("page") {
+                        return Err(ParseError::custom("不支援 @import 或此 CSS 規則。"));
+                    }
+                }
             }
-            cssparser::Token::QuotedString(value) if import => {
-                urls.push((value.to_string(), line));
+            Token::QuotedString(value) if import => {
+                urls.push((value.to_string(), line, false));
                 import = false;
             }
-            cssparser::Token::UnquotedUrl(value) => {
-                urls.push((value.to_string(), line));
+            Token::UnquotedUrl(value) => {
+                urls.push((value.to_string(), line, in_face));
                 import = false;
             }
-            cssparser::Token::Function(name) if name.eq_ignore_ascii_case("url") => {
+            Token::Function(name) if name.eq_ignore_ascii_case("url") => {
                 parser.parse_nested_block(|p| {
                     let value = p.expect_string()?.to_string();
                     p.expect_exhausted()?;
-                    urls.push((value, line));
+                    urls.push((value, line, in_face));
                     Ok(())
                 })?;
                 import = false;
             }
-            cssparser::Token::Function(_)
-            | cssparser::Token::ParenthesisBlock
-            | cssparser::Token::SquareBracketBlock
-            | cssparser::Token::CurlyBracketBlock => {
-                parser.parse_nested_block(|p| css_urls(p, urls, depth + 1))?;
+            Token::Function(ref name)
+                if editing
+                    && matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "image-set" | "-webkit-image-set" | "image" | "src" | "expression"
+                    ) =>
+            {
+                return Err(ParseError::custom(
+                    "此 CSS 函式可能載入外部資源，請改用書內的 url()。",
+                ))
+            }
+            Token::Function(_)
+            | Token::ParenthesisBlock
+            | Token::SquareBracketBlock
+            | Token::CurlyBracketBlock => {
+                let curly = token == Token::CurlyBracketBlock;
+                let next = if !editing {
+                    CssBlock::Packaged
+                } else if !curly {
+                    CssBlock::Value
+                } else if group {
+                    CssBlock::Rules
+                } else {
+                    CssBlock::Declarations
+                };
+                let end = parser.parse_nested_block(|p| {
+                    css_urls(p, urls, depth + 1, in_face || face, next)?;
+                    Ok(p.position())
+                })?;
+                if editing && parser.position() == end {
+                    return Err(ParseError::custom("CSS 缺少結尾括號。"));
+                }
+                if curly {
+                    face = false;
+                    group = false;
+                }
                 import = false;
             }
             _ => {
                 import = false;
             }
         }
+    }
+    if pending && block == CssBlock::Rules {
+        return Err(ParseError::custom("CSS 選擇器後缺少規則區塊。"));
     }
     Ok(())
 }
@@ -297,6 +434,11 @@ pub fn validate_epub(bytes: &[u8]) -> ValidationReport {
                 "text/css" => {
                     if std::str::from_utf8(data).is_err() || data.is_empty() {
                         report.issue(&target, None, "CSS 內容為空或不是 UTF-8。");
+                    }
+                }
+                "font/ttf" | "font/otf" | "font/woff" | "font/woff2" => {
+                    if crate::book::font_mime(data) != Some(media) {
+                        report.issue(&target, None, "字型內容損毀或與媒體類型不符。");
                     }
                 }
                 "image/png" | "image/jpeg" => {
@@ -477,14 +619,14 @@ pub fn validate_epub(bytes: &[u8]) -> ValidationReport {
         };
         let mut parser = cssparser::Parser::new(text);
         let mut urls = vec![];
-        if css_urls(&mut parser, &mut urls, 0).is_err() {
+        if css_urls(&mut parser, &mut urls, 0, false, CssBlock::Packaged).is_err() {
             report.issue(
                 path,
                 Some(parser.current_source_location().line + 1),
                 "CSS 字串、URL 或括號語法錯誤。",
             );
         }
-        for (uri, line) in urls {
+        for (uri, line, font) in urls {
             match resolve(path, &uri) {
                 Err(e) => report.issue(path, Some(line), e),
                 Ok((target, anchor)) => {
@@ -492,6 +634,12 @@ pub fn validate_epub(bytes: &[u8]) -> ValidationReport {
                         report.issue(path, Some(line), format!("CSS 資源不存在：{target}"));
                     } else if !resources.contains_key(&target) {
                         report.issue(path, Some(line), format!("CSS 資源未列入清單：{target}"));
+                    } else if font && !resources[&target].starts_with("font/") {
+                        report.issue(
+                            path,
+                            Some(line),
+                            format!("字型參照的媒體類型錯誤：{target}"),
+                        );
                     } else if let Some(anchor) = anchor.filter(|s| !s.is_empty()) {
                         if !ids.get(&target).is_some_and(|set| set.contains(&anchor)) {
                             report.issue(

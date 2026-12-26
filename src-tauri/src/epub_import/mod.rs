@@ -1,8 +1,11 @@
 mod content;
 mod styles;
-mod xml;
+pub(crate) mod xml;
 use crate::{
-    book::{id, Asset, Book, Chapter, ImportInfo, ImportIssue, TocEntry},
+    book::{
+        font_mime, id, Asset, Book, Chapter, EmbeddedFont, ImportInfo, ImportIssue, TocEntry,
+        MAX_FONTS_BYTES,
+    },
     epub_container::{read_zip, resolve},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -12,6 +15,28 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 pub use xml::text as source_xml;
+
+pub(crate) fn book_vertical(book: &Book) -> bool {
+    let Some(css) = &book.custom_css else {
+        return book.vertical;
+    };
+    let mut rules = styles::Styles::default();
+    rules.add(css, None);
+    let doc = roxmltree::Document::parse("<html><body/></html>").expect("內建章節結構");
+    let mut style = styles::Computed {
+        vertical: book.vertical,
+        ..Default::default()
+    };
+    for node in doc.descendants().filter(Node::is_element) {
+        style = rules.apply(node, &style);
+    }
+    if style.unsupported_direction {
+        book.vertical
+    } else {
+        style.vertical
+    }
+}
+
 #[derive(Debug)]
 pub struct Analysis {
     pub book: Option<Book>,
@@ -160,6 +185,87 @@ fn nav_entries(
     }
     result
 }
+#[derive(Default)]
+struct ImportedFonts {
+    protected: HashSet<String>,
+    seen: HashSet<(String, String, String, String)>,
+    bytes: usize,
+}
+impl ImportedFonts {
+    fn collect(
+        &mut self,
+        rules: &styles::Styles,
+        files: &BTreeMap<String, Vec<u8>>,
+        book: &mut Book,
+        issues: &mut Vec<ImportIssue>,
+    ) -> Result<(), String> {
+        'face: for (source, descriptors) in &rules.faces {
+            let get = |key: &str| {
+                descriptors
+                    .iter()
+                    .rev()
+                    .find(|(k, _, _)| k == key)
+                    .map(|(_, v, _)| v.as_str())
+            };
+            let mut font = EmbeddedFont {
+                family: get("font-family")
+                    .unwrap_or("")
+                    .trim_matches(['\'', '"'])
+                    .into(),
+                weight: get("font-weight").unwrap_or("normal").to_ascii_lowercase(),
+                style: get("font-style").unwrap_or("normal").to_ascii_lowercase(),
+                mime: String::new(),
+                data: String::new(),
+            };
+            let mut src = cssparser::Parser::new(get("src").unwrap_or(""));
+            while !src.is_exhausted() {
+                let Ok(uri) = src.expect_url() else { continue };
+                let Ok((path, _)) = resolve(source, &uri) else {
+                    continue;
+                };
+                if self.protected.contains(&path) {
+                    continue;
+                }
+                let Some(bytes) = files.get(&path) else {
+                    continue;
+                };
+                let Some(mime) = font_mime(bytes) else {
+                    continue;
+                };
+                font.mime = mime.into();
+                if !font.valid_descriptor() {
+                    break;
+                }
+                if !self.seen.insert((
+                    path,
+                    font.family.clone(),
+                    font.weight.clone(),
+                    font.style.clone(),
+                )) {
+                    continue 'face;
+                }
+                self.bytes += bytes.len();
+                if self.bytes > MAX_FONTS_BYTES {
+                    return Err("嵌入字型總量超過限制。".into());
+                }
+                font.data = STANDARD.encode(bytes);
+                book.fonts.push(font);
+                continue 'face;
+            }
+            issue(
+                issues,
+                source,
+                None,
+                format!(
+                    "無法載入嵌入字型「{}」，將使用可用的替代字型。",
+                    font.family
+                ),
+                false,
+            );
+        }
+        Ok(())
+    }
+}
 pub fn analyze(
     bytes: &[u8],
     source_name: &str,
@@ -238,22 +344,25 @@ pub fn analyze(
         {
             return Err("資源清單路徑或 ID 重複。".into());
         }
+        let media = n.attribute("media-type").unwrap_or("");
         if !files.contains_key(&path) {
+            let font = media.contains("font") || media.contains("opentype");
             issue(
                 &mut issues,
                 package_path,
                 Some(n),
                 format!("資源不存在：{path}"),
-                true,
+                !font,
             );
         }
         items.push(Item {
             id: item_id.into(),
             path,
-            media: n.attribute("media-type").unwrap_or("").into(),
+            media: media.into(),
             properties: n.attribute("properties").unwrap_or("").into(),
         });
     }
+    let mut fonts = ImportedFonts::default();
     if let Some(data) = files.get("META-INF/encryption.xml") {
         let s = xml::text(data)?;
         let d = xml::parse(&s)?;
@@ -281,6 +390,7 @@ pub fn analyze(
                     "http://www.idpf.org/2008/embedding" | "http://ns.adobe.com/pdf/enc#RC"
                 )
             {
+                fonts.protected.insert(target);
                 issue(
                     &mut issues,
                     "META-INF/encryption.xml",
@@ -660,6 +770,7 @@ pub fn analyze(
         progress(&format!("正在轉換：{path}"));
         let d = xml::parse(&xmls[path])?;
         let rules = content::document_styles(&d, path, &files, &mut stored_styles, &mut issues);
+        fonts.collect(&rules, &files, &mut book, &mut issues)?;
         let body = d
             .descendants()
             .find(|n| local(*n, "body"))
@@ -673,6 +784,9 @@ pub fn analyze(
             .fold(styles::Computed::default(), |c, n| rules.apply(n, &c));
         if first_style.is_none() {
             first_style = Some(base.clone());
+        }
+        if book.font_family.is_empty() && *linear {
+            book.font_family.clone_from(&base.family);
         }
         let mut secondary_directions = HashSet::new();
         let mut context = content::Context {
@@ -844,7 +958,13 @@ pub fn analyze(
         book.toc_mode = "original".into();
     }
     if !stored_styles.is_empty() {
-        issue(&mut issues,package_path,None,"原書樣式已正規化為可編輯格式；字型、色彩及複雜版面不保證一致。來源 CSS 已保存為參考資料。",false);
+        issue(
+            &mut issues,
+            package_path,
+            None,
+            "原書樣式已正規化為可編輯格式；色彩及複雜版面不保證一致。來源 CSS 已保存為參考資料。",
+            false,
+        );
     }
     book.import_info = Some(ImportInfo {
         source_name: source_name.into(),

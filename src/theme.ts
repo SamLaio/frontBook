@@ -10,7 +10,7 @@ export function themePreview(frame: HTMLIFrameElement) {
   const style = doc.createElement('style');
   style.id = 'interface-theme';
   style.textContent = `html,body{background:${colors.getPropertyValue('--paper')};color:${colors.getPropertyValue('--text')};color-scheme:${document.documentElement.dataset.theme === 'night' ? 'dark' : 'light'}}a{color:${colors.getPropertyValue('--link')}}::selection{background:${colors.getPropertyValue('--selection')}}`;
-  doc.head.append(style);
+  doc.head.insertBefore(style,doc.head.querySelector('style'));
   frame.srcdoc = doc.documentElement.outerHTML;
 }
 

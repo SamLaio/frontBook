@@ -1,8 +1,19 @@
 import { Schema, type Node } from 'prosemirror-model';
 import type { EditorState, Transaction } from 'prosemirror-state';
 
-const paragraphAttrs={indent:{default:null},font_size:{default:null},line_height:{default:null},spacing:{default:null}};
-function textStyle(attrs:Record<string,unknown>){return [['indent','text-indent','em'],['font_size','font-size','px'],['line_height','line-height',''],['spacing','margin-block-end','em']].filter(([key])=>attrs[key]!==null&&attrs[key]!==undefined).map(([key,property,unit])=>`${property}:${attrs[key]}${unit}`).join(';');}
+// 嵌入字型只用別名註冊，避免同名字型取代工具列與對話框的字型。
+export function editorFamily(family:string){
+  return family.split(',').map(value=>{
+    const name=value.trim().replace(/^['"]|['"]$/g,'');
+    return `"frontBook:${name}", ${value.trim()}`;
+  }).join(', ');
+}
+const paragraphAttrs={indent:{default:null},font_size:{default:null},line_height:{default:null},spacing:{default:null},font_family:{default:null}};
+function textStyle(attrs:Record<string,unknown>){
+  const rules=[['indent','text-indent','em'],['font_size','font-size','px'],['line_height','line-height',''],['spacing','margin-block-end','em']].filter(([key])=>attrs[key]!==null&&attrs[key]!==undefined).map(([key,property,unit])=>`${property}:${attrs[key]}${unit}`);
+  if(typeof attrs.font_family==='string')rules.push(`font-family:${editorFamily(attrs.font_family)}`);
+  return rules.join(';');
+}
 export const schema = new Schema({
   nodes: {
     doc: { content: 'block+' },
@@ -37,6 +48,7 @@ export const schema = new Schema({
     },
   },
   marks: {
+    fontFamily:{attrs:{font_family:{}},toDOM:mark=>['span',{style:textStyle(mark.attrs)},0]},
     strong: { parseDOM: [{ tag: 'strong' }, { tag: 'b' }], toDOM: () => ['strong', 0] },
     em:{parseDOM:[{tag:'em'},{tag:'i'}],toDOM:()=>['em',0]},
     underline:{parseDOM:[{tag:'u'},{tag:'span.underline'}],toDOM:()=>['u',0]},

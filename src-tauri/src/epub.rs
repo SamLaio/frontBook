@@ -1,5 +1,5 @@
 use crate::{
-    book::{Book, Node},
+    book::{Book, EmbeddedFont, Node},
     storage,
 };
 use serde::Serialize;
@@ -17,7 +17,26 @@ pub fn escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 pub fn css(book: &Book) -> String {
-    include_str!("../templates/book.css")
+    book.custom_css
+        .clone()
+        .unwrap_or_else(|| book_css(book, false))
+}
+fn font_path(index: usize, font: &EmbeddedFont) -> String {
+    format!(
+        "fonts/font-{index}.{}",
+        font.mime.trim_start_matches("font/")
+    )
+}
+pub(crate) fn book_css(book: &Book, inline_fonts: bool) -> String {
+    let mut css = include_str!("../templates/book.css")
+        .replace(
+            "{{FONT_FAMILY}}",
+            if book.font_family.is_empty() {
+                r#""Noto Serif TC", "Songti TC", "Noto Serif CJK TC", "PMingLiU", serif"#
+            } else {
+                &book.font_family
+            },
+        )
         .replace("{{FONT_SIZE}}", &book.styles.font_size.to_string())
         .replace(
             "{{PARAGRAPH_INDENT}}",
@@ -35,7 +54,16 @@ pub fn css(book: &Book) -> String {
             } else {
                 "horizontal-tb"
             },
-        )
+        );
+    for (index, font) in book.fonts.iter().enumerate() {
+        let url = if inline_fonts {
+            format!("data:{};base64,{}", font.mime, font.data)
+        } else {
+            format!("../{}", font_path(index, font))
+        };
+        css.push_str(&format!("\n@font-face {{ font-family: \"{}\"; font-weight: {}; font-style: {}; src: url(\"{url}\"); }}\n",font.family,font.weight,font.style));
+    }
+    css
 }
 fn shell(title: &str, language: &str, body: &str) -> String {
     format!("<?xml version=\"1.0\" encoding=\"utf-8\"?><!DOCTYPE html><html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"{}\" lang=\"{}\"><head><title>{}</title><link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" /></head><body>{}</body></html>",escape(language),escape(language),escape(title),body)
@@ -65,7 +93,7 @@ fn href(value: &str, book: &Book) -> String {
     }
 }
 fn paragraph_style(node: &Node) -> String {
-    let props = [
+    let mut props = [
         ("indent", "text-indent", "em"),
         ("font_size", "font-size", "px"),
         ("line_height", "line-height", ""),
@@ -78,12 +106,14 @@ fn paragraph_style(node: &Node) -> String {
             .and_then(serde_json::Value::as_f64)
             .map(|n| format!("{css}:{n}{unit}"))
     })
-    .collect::<Vec<_>>()
-    .join(";");
+    .collect::<Vec<_>>();
+    if !node.attr("font_family").is_empty() {
+        props.push(format!("font-family:{}", node.attr("font_family")));
+    }
     if props.is_empty() {
         String::new()
     } else {
-        format!(" style=\"{props}\"")
+        format!(" style=\"{}\"", escape(&props.join(";")))
     }
 }
 fn original_nav(items: &[crate::book::TocEntry], book: &Book) -> String {
@@ -199,6 +229,10 @@ fn render(node: &Node, book: &Book, notes: &mut Vec<(String, String)>) -> String
             "strong" => format!("<strong>{output}</strong>"),
             "em" => format!("<em>{output}</em>"),
             "underline" => format!("<span class=\"underline\">{output}</span>"),
+            "fontFamily" => format!(
+                "<span style=\"font-family:{}\">{output}</span>",
+                escape(mark.attrs["font_family"].as_str().unwrap_or_default())
+            ),
             "link" => format!(
                 "<a href=\"{}\">{output}</a>",
                 escape(&href(
@@ -306,6 +340,14 @@ pub fn build(book: &Book) -> Result<Vec<u8>, String> {
     let mut manifest=String::from("<item id=\"nav\" href=\"nav.xhtml\" properties=\"nav\" media-type=\"application/xhtml+xml\"/><item id=\"css\" href=\"styles/book.css\" media-type=\"text/css\"/>");
     let mut spine = String::new();
     let mut toc = Vec::new();
+    for (index, font) in book.fonts.iter().enumerate() {
+        let path = font_path(index, font);
+        entry(&mut zip, &format!("EPUB/{path}"), &font.bytes()?, false)?;
+        manifest.push_str(&format!(
+            "<item id=\"font-{index}\" href=\"{path}\" media-type=\"{}\"/>",
+            font.mime
+        ));
+    }
     for asset in &book.assets {
         entry(
             &mut zip,
@@ -417,7 +459,7 @@ pub fn build(book: &Book) -> Result<Vec<u8>, String> {
             format!("<dc:contributor id=\"translator\">{}</dc:contributor><meta refines=\"#translator\" property=\"role\" scheme=\"marc:relators\">trl</meta>",escape(&metadata.translator))
         }
     );
-    let opf=format!("<?xml version=\"1.0\" encoding=\"utf-8\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"book-id\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"book-id\">{}</dc:identifier><dc:title>{}</dc:title><dc:creator>{}</dc:creator><dc:language>{}</dc:language><meta property=\"dcterms:modified\">{modified}</meta>{extra}</metadata><manifest>{manifest}</manifest><spine page-progression-direction=\"{}\">{spine}</spine></package>",escape(&book.id),escape(&metadata.title),escape(&metadata.author),escape(&metadata.language),if book.vertical{"rtl"}else{"ltr"});
+    let opf=format!("<?xml version=\"1.0\" encoding=\"utf-8\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"book-id\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"book-id\">{}</dc:identifier><dc:title>{}</dc:title><dc:creator>{}</dc:creator><dc:language>{}</dc:language><meta property=\"dcterms:modified\">{modified}</meta>{extra}</metadata><manifest>{manifest}</manifest><spine page-progression-direction=\"{}\">{spine}</spine></package>",escape(&book.id),escape(&metadata.title),escape(&metadata.author),escape(&metadata.language),if crate::epub_import::book_vertical(book){"rtl"}else{"ltr"});
     entry(&mut zip, "EPUB/package.opf", opf.as_bytes(), false)?;
     let bytes = zip.finish().map_err(|e| e.to_string())?.into_inner();
     Ok(bytes)

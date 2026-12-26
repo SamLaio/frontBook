@@ -8,11 +8,13 @@ import { invoke, hasBackend, localService } from './transport';
 import {preferences,flushPreferences} from './preferences';
 import { NodeSelection } from 'prosemirror-state';
 import { BookEditor, normalizeDocument } from './editor-controller';
+import { editorFamily } from './editor-model';
 import { BookHistory, blankDocument, moveChapter, newBook, newId, removeChapter, preservesTargets, type Asset, type Book, type DocNode } from './book-state';
 import './style.css';
 import { defaultChapterTitle, unifyChapterNames, renameChapter } from './chapter-names';
 import { initializeTheme, themePreview } from './theme';
 import { formatSource } from './source-format';
+import { applyBookCss, previewCss } from './book-css';
 import { chapterFilename } from './toc';
 import {replaceBook,hitKey} from './search-replace';
 import { searchBook } from './search';
@@ -37,14 +39,19 @@ let history=new BookHistory(newBook());let chapterId=history.current.chapters[0]
 let revision=0,busy=false;let savedBook:Book|null=history.current;let path:string|null=null;let mode='design';
 let selectedSearchHit:string|undefined;
 let editor:BookEditor;let recoveryTimer:ReturnType<typeof setTimeout>|undefined;
-let sourceXhtml='', sourceCss='';
+const sourceCode=el<HTMLTextAreaElement>('source-code');
+const sourceType=el<HTMLSelectElement>('source-type');
+const autoFormat=el<HTMLInputElement>('auto-format');
+const sourceStatus=el('source-status');
+let sourceXhtml='',sourceCss='',activeSource='',appliedText='';
+let draft=false,sourceVersion=0,sourceTimer:ReturnType<typeof setTimeout>|undefined;
 let recoveryQueue:Promise<unknown>=Promise.resolve();let recoveryFailed=false;
 let recoveryProtected=false;
 const book=()=>history.current;
 const currentChapter=()=>book().chapters.find(c=>c.id===chapterId)!;
 const message=(text:string)=>{el('message').textContent=text;};
 const button=(text:string,run:()=>void)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.addEventListener('click',run);return b;};
-const dirty=()=>savedBook===null||(book()!==savedBook&&JSON.stringify(book())!==JSON.stringify(savedBook));
+const dirty=()=>draft||savedBook===null||(book()!==savedBook&&JSON.stringify(book())!==JSON.stringify(savedBook));
 const contexts=new WeakMap<Book,{chapterId:string;selection:object}>();
 
 async function dialog(title:string,body:string,choices:string[],value?:string):Promise<{choice:string;value:string}>{
@@ -64,10 +71,17 @@ function setBusy(value:boolean){
   document.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>('header button,.project-bar input,main button,main input,main select,main textarea').forEach(node=>node.disabled=value||!!editor?.composing);
   editor?.view.setProps({editable:()=>!busy&&mode==='design'});if(!value)renderStatus();
 }
-async function run(task:()=>Promise<void>|void){if(busy)return;if(editor.composing){message('請先完成或取消輸入法組字。');return;}setBusy(true);try{await task();}catch(error){const text=error instanceof Error?error.message:String(error);message(text);el('validation-result').textContent=text;el<HTMLDetailsElement>('validation-panel').open=true;
+async function run(task:()=>Promise<void>|void){if(busy)return;if(editor.composing){message('請先完成或取消輸入法組字。');return;}
+const refocus=document.activeElement===sourceCode;
+setBusy(true);try{
+  if(draft&&!await applySource()){sourceType.value=activeSource;return;}
+  const previous=book();
+  await task();
+  if(mode!=='design'&&previous!==book())await showMode(mode);
+}catch(error){const text=error instanceof Error?error.message:String(error);message(text);el('validation-result').textContent=text;el<HTMLDetailsElement>('validation-panel').open=true;
 const locations=book().chapters.filter((chapter,index)=>text.includes(chapter.id)||text.includes(chapter.title)||text.includes(`EPUB/text/${chapterFilename(index)}`));
-el('validation-locations').replaceChildren(...locations.map(chapter=>button(`前往：${chapter.title}`,()=>switchChapter(chapter.id))));
-if(text.includes('書名與作者')){panels.showTab('settings');openProperties('book-info-dialog');el<HTMLInputElement>(book().metadata.title.trim()?'author':'title').focus();}}finally{setBusy(false);}}
+el('validation-locations').replaceChildren(...locations.map(chapter=>button(`前往：${chapter.title}`,()=>void run(()=>switchChapter(chapter.id)))));
+if(text.includes('書名與作者')){panels.showTab('settings');openProperties('book-info-dialog');el<HTMLInputElement>(book().metadata.title.trim()?'author':'title').focus();}}finally{setBusy(false);if(draft||(refocus&&mode==='code'&&document.activeElement===document.body))sourceCode.focus();}}
 function desktop(){if(!hasBackend())throw new Error('請先執行 frontbook.exe，再使用本機讀寫檔案功能。');}
 function bind(id:string,task:()=>Promise<void>|void){const b=el(id);b.addEventListener('mousedown',event=>event.preventDefault());b.addEventListener('click',()=>void run(task));}
 function commit(next:Book,group='',before?:object){
@@ -79,10 +93,11 @@ function commit(next:Book,group='',before?:object){
 function restore(){
   const context=contexts.get(book());if(context&&book().chapters.some(c=>c.id===context.chapterId))chapterId=context.chapterId;
   if(!book().chapters.some(c=>c.id===chapterId))chapterId=book().chapters[0].id;
-  editor.load(currentChapter().document,context?.selection);revision++;renderAll();queueRecovery();editor.focus();
+  editor.load(currentChapter().document,context?.selection);revision++;renderAll();queueRecovery();
+  if(mode==='design')editor.focus();else void run(()=>showMode(mode)).then(()=>{if(mode==='code')sourceCode.focus();});
 }
-function undo(){if(busy||editor.composing)return;if(history.undo())restore();}
-function redo(){if(busy||editor.composing)return;if(history.redo())restore();}
+function undo(){if(busy||editor.composing)return;if(draft){revertSource();return;}if(history.undo())restore();}
+function redo(){if(busy||editor.composing||draft)return;if(history.redo())restore();}
 function renderStatus(){
   el('project-title').textContent=book().metadata.title||'未命名書籍';el('project-title').title=book().metadata.title||'未命名書籍';
   el('save-status').textContent=`${dirty()?'● 有未儲存變更':path?'已儲存':'未編輯'}${path?` · ${path}`:''}${recoveryFailed?' · 自動復原失敗':''}`;
@@ -95,7 +110,7 @@ function renderSidebar(){
     const li=document.createElement('li');const b=button(`${index+1}　${chapter.title}`,()=>void run(()=>switchChapter(chapter.id,mode)));
     const filename=document.createElement('small');filename.className='chapter-filename';filename.textContent=chapterFilename(index);b.append(filename);b.title=chapterFilename(index);b.classList.toggle('active',chapter.id===chapterId);b.setAttribute('aria-current',chapter.id===chapterId?'true':'false');
     b.draggable=true;b.addEventListener('dragstart',event=>event.dataTransfer?.setData('text/frontbook-chapter',chapter.id));
-    b.addEventListener('dragover',event=>event.preventDefault());b.addEventListener('drop',event=>{event.preventDefault();const id=event.dataTransfer?.getData('text/frontbook-chapter');if(id&&!busy&&!editor.composing){const chapters=[...book().chapters];const from=chapters.findIndex(c=>c.id===id);if(from<0)return;const [moved]=chapters.splice(from,1);chapters.splice(index,0,moved);commit({...book(),chapters});}});
+    b.addEventListener('dragover',event=>event.preventDefault());b.addEventListener('drop',event=>{event.preventDefault();const id=event.dataTransfer?.getData('text/frontbook-chapter');if(id&&!busy&&!draft&&!editor.composing){const chapters=[...book().chapters];const from=chapters.findIndex(c=>c.id===id);if(from<0)return;const [moved]=chapters.splice(from,1);chapters.splice(index,0,moved);void run(()=>commit({...book(),chapters}));}});
     li.append(b);return li;
   }));
   const navigation:HTMLElement[]=[];const scan=(items:NonNullable<Book['toc']>,depth=0)=>items.forEach(item=>{const control=button(item.label,()=>void run(()=>{if(item.chapter_id){switchChapter(item.chapter_id);if(item.anchor)editor.jump(item.anchor);}}));control.style.paddingInlineStart=`${8+depth*16}px`;control.disabled=!item.chapter_id;control.className='toc-navigation-entry';control.setAttribute('aria-current',String(item.chapter_id===chapterId));navigation.push(control);scan(item.children,depth+1);});scan(book().toc_mode==='original'?book().toc??[]:headingsToc(book()));el('toc-navigation').replaceChildren(...navigation);
@@ -125,14 +140,30 @@ function renderAll(){
   el<HTMLInputElement>('font-size').value=String(book().styles.font_size/16);el<HTMLInputElement>('line-height').value=String(book().styles.line_height);el<HTMLInputElement>('paragraph-spacing').value=String(book().styles.paragraph_spacing);el<HTMLInputElement>('paragraph-indent').value=String(book().styles.paragraph_indent??0);
   applyAppearance();
 }
+let activeFonts:Book['fonts'];
 function applyAppearance(){
   el('editor').classList.toggle('vertical',book().vertical);el('horizontal').setAttribute('aria-pressed',String(!book().vertical));el('vertical').setAttribute('aria-pressed',String(book().vertical));
   const root=editor.view.dom;root.style.fontSize=`${book().styles.font_size}px`;root.style.lineHeight=String(book().styles.line_height);
+  const {font_family,fonts}=book();
+  if(activeFonts!==fonts){
+    el('preview-frame').removeAttribute('srcdoc');
+    el('fonts').replaceChildren(...(fonts??[]).map(({family,weight,style,mime})=>{
+      const row=document.createElement('li'),details=document.createElement('small');
+      const numericWeight=weight==='normal'?'400':weight==='bold'?'700':weight;
+      const shape=style==='italic'?'斜體':style==='oblique'?'傾斜體':'直立體';
+      details.textContent=`字重 ${numericWeight} · ${shape} · ${mime.replace('font/','').toUpperCase()}`;
+      row.append(family,details);return row;
+    }));
+    activeFonts=fonts;
+  }
+  root.style.fontFamily=font_family?editorFamily(font_family):'';
   root.style.setProperty('--paragraph-indent',`${book().styles.paragraph_indent??0}em`);
   root.style.setProperty('--paragraph-spacing',`${book().styles.paragraph_spacing}em`);
+  applyBookCss(root,book());
+  el('custom-css-hint').hidden=book().custom_css==null;
   requestAnimationFrame(()=>{const canvas=document.querySelector<HTMLElement>('.canvas-wrap')!;canvas.scrollLeft=book().vertical?canvas.scrollWidth:0;canvas.scrollTop=0;editor.view.dispatch(editor.view.state.tr.scrollIntoView());});
 }
-function switchChapter(id:string,view='design'){history.boundary();chapterId=id;editor.load(currentChapter().document);contexts.set(book(),{chapterId,selection:editor.view.state.selection.toJSON()});el<HTMLSelectElement>('source-type').value='xhtml';renderAll();return showMode(view);}
+function switchChapter(id:string,view='design'){history.boundary();chapterId=id;editor.load(currentChapter().document);contexts.set(book(),{chapterId,selection:editor.view.state.selection.toJSON()});sourceType.value='xhtml';renderAll();return showMode(view);}
 function queueRecovery(){
   if(!hasBackend()||recoveryProtected)return;clearTimeout(recoveryTimer);
   recoveryTimer=setTimeout(()=>{const snapshot=book();recoveryQueue=recoveryQueue.catch(()=>{}).then(()=>invoke('save_recovery',{book:snapshot})).then(()=>{recoveryFailed=false;renderStatus();}).catch(error=>{recoveryFailed=true;renderStatus();message(`自動復原寫入失敗，請立即手動儲存：${String(error)}`);});},700);
@@ -149,36 +180,118 @@ async function canLeave():Promise<boolean>{
 }
 async function loadBook(value:Book,source:string|null,saved:boolean){
   const unified=value.import_info?value:unifyChapterNames(value);if(unified!==value)value=unified;await drainRecovery();history=new BookHistory(value);chapterId=value.chapters[0].id;path=source;revision=0;savedBook=saved?value:null;
-  editor.load(currentChapter().document);renderAll();await showMode('design');
+  sourceType.value='xhtml';editor.load(currentChapter().document);renderAll();await showMode('design');
+}
+interface ChapterPreview {xhtml:string;css:string}
+function renderPreview({xhtml,css}:ChapterPreview){
+  sourceXhtml=xhtml;sourceCss=css;
+  const doc=new DOMParser().parseFromString(xhtml,'text/html');doc.querySelector('link')?.remove();
+  doc.querySelectorAll('a').forEach(a=>{if(!a.getAttribute('href')?.startsWith('#')){a.removeAttribute('href');a.title='閱讀預覽中請由左側切換章節；匯出的 EPUB 保留完整連結。';}});
+  const style=doc.createElement('style');style.textContent=previewCss(css,book());doc.head.append(style);
+  const csp=doc.createElement('meta');csp.httpEquiv='Content-Security-Policy';csp.content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'";doc.head.prepend(csp);
+  doc.querySelectorAll('img').forEach(img=>{const asset=book().assets.find(a=>img.getAttribute('src')?.endsWith(`${a.id}.${a.mime==='image/png'?'png':'jpg'}`));if(asset)img.src=`data:${asset.mime};base64,${asset.data}`;});
+  const frame=el<HTMLIFrameElement>('preview-frame');frame.srcdoc=doc.documentElement.outerHTML;themePreview(frame);frame.style.width=el<HTMLSelectElement>('preview-width').value;
 }
 async function showMode(value:string){
-  el('source-tools').hidden=value!=='code';
-  if(value==='design'){mode=value;el('editor').hidden=false;el('preview-frame').hidden=true;el('source-code').hidden=true;}
-  else{
-    desktop();const index=book().chapters.findIndex(c=>c.id===chapterId);
-    const result=await invoke<{xhtml:string;css:string}>('preview_chapter',{book:book(),index});
-    sourceXhtml=result.xhtml;sourceCss=result.css;
-    if(value==='code')await displaySource(el<HTMLInputElement>('auto-format').checked);
-    const doc=new window.DOMParser().parseFromString(result.xhtml,'text/html');doc.querySelector('link')?.remove();
-    const base=doc.createElement('base');base.href='about:srcdoc';doc.head.prepend(base);
-    doc.querySelectorAll('a').forEach(a=>{if(!a.getAttribute('href')?.startsWith('#')){a.removeAttribute('href');a.title='閱讀預覽中請由左側切換章節；匯出的 EPUB 保留完整連結。';}});
-    const style=doc.createElement('style');style.textContent=result.css;doc.head.append(style);
-    const csp=doc.createElement('meta');csp.httpEquiv='Content-Security-Policy';csp.content="default-src 'none'; img-src data:; style-src 'unsafe-inline'";doc.head.prepend(csp);
-    doc.querySelectorAll('img').forEach(img=>{const asset=book().assets.find(a=>img.getAttribute('src')?.endsWith(`${a.id}.${a.mime==='image/png'?'png':'jpg'}`));if(asset)img.src=`data:${asset.mime};base64,${asset.data}`;});
-    const frame=el<HTMLIFrameElement>('preview-frame');frame.srcdoc=doc.documentElement.outerHTML;themePreview(frame);frame.style.width=el<HTMLSelectElement>('preview-width').value;
-    mode=value;el('editor').hidden=true;frame.hidden=value!=='preview';el('source-code').hidden=value!=='code';
+  if(value!=='design'){
+    desktop();
+    const index=book().chapters.findIndex(c=>c.id===chapterId);
+    renderPreview(await invoke<ChapterPreview>('preview_chapter',{book:book(),index}));
+    if(value==='code')await displaySource(autoFormat.checked);
   }
+  mode=value;
+  el('source-tools').hidden=sourceCode.hidden=mode!=='code';
+  el('editor').hidden=mode!=='design';el('preview-frame').hidden=mode==='design';
+  sourceCode.parentElement!.classList.toggle('source-split',mode==='code');
+  for(const group of formatToolbar.querySelectorAll('fieldset'))group.disabled=mode==='code'&&!group.contains(el('undo'));
   ['design','preview','code'].forEach(id=>el(id).setAttribute('aria-pressed',String(id===mode)));
   editor.view.setProps({editable:()=>!busy&&mode==='design'});
 }
-
-async function displaySource(formatted:boolean){
-  const selected=el<HTMLSelectElement>('source-type').value;const type=selected==='xhtml'?'xhtml':'css';
-  const source=selected==='original-css'?(book().import_info?.styles??[]).map(style=>`/* 來源參考：${style.path.replace(/\*\//g,'* /')} */\n${style.css}`).join('\n\n'):type==='css'?sourceCss:sourceXhtml;
-  el('source-code').textContent=formatted?await formatSource(source,type):source;
+function sourceHint(){
+  sourceStatus.classList.remove('error');
+  sourceCode.removeAttribute('aria-invalid');
+  sourceStatus.textContent=activeSource==='original-css'?'唯讀 · 匯入時的原始樣式':activeSource==='css'?'即時套用 · 自訂 CSS 優先於全書設定':'即時套用 · 編輯 <body> 內的章節內容';
+  el('reset-css').hidden=activeSource!=='css'||book().custom_css==null;
+  el('revert-source').hidden=true;
 }
+async function displaySource(formatted:boolean){
+  activeSource=sourceType.value;
+  const original=activeSource==='original-css';
+  const type=activeSource==='xhtml'?'xhtml':'css';
+  const source=original?(book().import_info?.styles??[]).map(style=>`/* 來源參考：${style.path.replace(/\*\//g,'* /')} */\n${style.css}`).join('\n\n'):type==='css'?sourceCss:sourceXhtml;
+  sourceCode.readOnly=original;
+  sourceHint();
+  let value=source;
+  if(formatted)try{value=await formatSource(source,type);}catch{sourceStatus.textContent='無法自動排版，已顯示原始內容。';}
+  sourceCode.value=value;
+  appliedText=sourceCode.value;
+  sourceCode.setSelectionRange(0,0);
+  sourceCode.scrollTop=sourceCode.scrollLeft=0;
+}
+function revertSource(){
+  clearTimeout(sourceTimer);sourceVersion++;
+  draft=false;sourceCode.value=appliedText;sourceHint();renderStatus();sourceCode.focus();
+}
+async function applySource(){
+  clearTimeout(sourceTimer);
+  const version=++sourceVersion;
+  const text=sourceCode.value;
+  const index=book().chapters.findIndex(c=>c.id===chapterId);
+  try{
+    let result:ChapterPreview;
+    if(activeSource==='css'){
+      await invoke('validate_css',{css:text});
+      if(version!==sourceVersion)return false;
+      result={xhtml:sourceXhtml,css:text};
+      commit({...book(),custom_css:text},'source-css');
+      applyBookCss(editor.view.dom,book());
+      el('custom-css-hint').hidden=false;
+    }else{
+      const document=await invoke<DocNode>('parse_chapter',{book:book(),index,source:text});
+      if(version!==sourceVersion)return false;
+      if(!preservesTargets(book(),chapterId,document))throw new Error('請保留連結及目錄使用的錨點。');
+      const chapters=book().chapters.map((c,i)=>i===index?{...c,document}:c);
+      result=await invoke<ChapterPreview>('preview_chapter',{book:{...book(),chapters},index});
+      if(version!==sourceVersion)return false;
+      const before=editor.view.state.selection.toJSON();
+      editor.load(document);
+      commit({...book(),chapters},`source-${chapterId}`,before);
+    }
+    renderPreview(result);
+    draft=false;appliedText=text;sourceHint();renderStatus();
+    return true;
+  }catch(error){
+    if(version===sourceVersion){
+      sourceStatus.textContent=`尚未套用，請修正或捨棄修改。 ${String(error)}`;
+      sourceStatus.classList.add('error');sourceCode.setAttribute('aria-invalid','true');
+      el('revert-source').hidden=false;
+    }
+    return false;
+  }
+}
+sourceCode.addEventListener('input',event=>{
+  if(sourceCode.readOnly||mode!=='code')return;
+  clearTimeout(sourceTimer);sourceVersion++;
+  draft=sourceCode.value!==appliedText;renderStatus();sourceHint();
+  if(!draft)return;
+  sourceStatus.textContent='等待套用…';
+  if(!(event as InputEvent).isComposing)sourceTimer=setTimeout(()=>void applySource(),180);
+});
+sourceCode.addEventListener('compositionend',()=>{
+  if(draft){clearTimeout(sourceTimer);sourceTimer=setTimeout(()=>void applySource(),180);}
+});
+sourceCode.addEventListener('keydown',event=>{
+  if(draft||event.isComposing||!(event.metaKey||event.ctrlKey))return;
+  const key=event.key.toLowerCase();
+  if(key==='z'||key==='y'){event.preventDefault();if(key==='y'||event.shiftKey)redo();else undo();}
+});
+el('revert-source').addEventListener('click',revertSource);
+bind('reset-css',()=>{
+  const next={...book()};delete next.custom_css;
+  commit(next);applyAppearance();
+});
 
-el<HTMLSelectElement>('source-type').add(new Option('來源 CSS（僅供參考）','original-css'));
+sourceType.add(new Option('來源 CSS（僅供參考）','original-css'));
 const documentTabs=document.createElement('nav');documentTabs.className='document-tabs';documentTabs.setAttribute('aria-label','文件檢視');
 const zoomControl=el('zoom').closest('label')!;zoomControl.classList.add('zoom-control');documentTabs.append(zoomControl);
 const widthControl=el('preview-width').closest('label')!;widthControl.classList.add('zoom-control');documentTabs.append(widthControl);
@@ -226,7 +339,7 @@ async function acceptImport(id:string){
 async function openBook(externalPath?:string){desktop();await drainRecovery();const result=await invoke<{book:Book|null;path:string|null;import_id?:string;project_id?:string}>('open_book',{path:externalPath??null});if(!result)return;if(result.import_id)await acceptImport(result.import_id);else if(result.book&&result.project_id){const accept=await canLeave();await invoke('activate_opened_project',{id:result.project_id,accept});if(!accept)return;if(!recoveryProtected)await invoke('clear_recovery');await loadBook(result.book,result.path,true);message('已開啟專案。');}}
 bind('open-book',()=>openBook());
 bind('save-book',()=>save().then(()=>{}));bind('save-as',()=>save(true).then(()=>{}));
-bind('check-format',async()=>{desktop();message('正在執行格式檢查…');const result=await invoke<{files_checked:number;issues:{path:string;line:number|null;message:string}[]}>('check_format',{book:book()});el('validation-result').textContent=result.issues.length?`格式檢查發現 ${result.issues.length} 項錯誤：\n`+result.issues.map(issue=>`${issue.path}${issue.line?` 第 ${issue.line} 行`:''}：${issue.message}`).join('\n'):`格式檢查通過：已檢查 ${result.files_checked} 個檔案。`;el<HTMLDetailsElement>('validation-panel').open=true;const locations=book().chapters.filter((_,index)=>result.issues.some(issue=>issue.path===`EPUB/text/${chapterFilename(index)}`));el('validation-locations').replaceChildren(...locations.map(chapter=>button(`前往：${chapter.title}`,()=>switchChapter(chapter.id))));message(result.issues.length?'格式檢查發現錯誤，請查看下方結果。':'格式檢查通過。');});
+bind('check-format',async()=>{desktop();message('正在執行格式檢查…');const result=await invoke<{files_checked:number;issues:{path:string;line:number|null;message:string}[]}>('check_format',{book:book()});el('validation-result').textContent=result.issues.length?`格式檢查發現 ${result.issues.length} 項錯誤：\n`+result.issues.map(issue=>`${issue.path}${issue.line?` 第 ${issue.line} 行`:''}：${issue.message}`).join('\n'):`格式檢查通過：已檢查 ${result.files_checked} 個檔案。`;el<HTMLDetailsElement>('validation-panel').open=true;const locations=book().chapters.filter((_,index)=>result.issues.some(issue=>issue.path===`EPUB/text/${chapterFilename(index)}`));el('validation-locations').replaceChildren(...locations.map(chapter=>button(`前往：${chapter.title}`,()=>void run(()=>switchChapter(chapter.id)))));message(result.issues.length?'格式檢查發現錯誤，請查看下方結果。':'格式檢查通過。');});
 bind('export-book',async()=>{desktop();message('正在執行格式檢查並匯出 EPUB…');const result=await invoke<{path:string|null;report:string}>('export_book',{book:book()});el('validation-result').textContent=result.report;el('validation-locations').replaceChildren();el<HTMLDetailsElement>('validation-panel').open=true;message(result.path?`已匯出 EPUB：${result.path}`:'已取消匯出，書籍未變更。');});
 bind('add-chapter',async()=>{const result=await dialog('新增章節','輸入章節名稱。',['新增','取消'],defaultChapterTitle(book().chapters.length+1));if(result.choice!=='新增')return;const title=result.value.trim();if(!title)throw new Error('章節名稱不可為空。');const chapter={id:newId(),title,include_in_toc:true,document:blankDocument(title)};commit({...book(),chapters:[...book().chapters,chapter]});switchChapter(chapter.id);});
 bind('rename-chapter',async()=>{const result=await dialog('章節改名','同步同名章首標題，並保留章節連結。',['更新','取消'],currentChapter().title);if(result.choice==='更新'){if(!result.value.trim())throw new Error('章節名稱不可為空。');commit(renameChapter(book(),chapterId,result.value.trim()));editor.load(currentChapter().document);}});
@@ -276,9 +389,9 @@ let searchTimer:ReturnType<typeof setTimeout>;
 el('search-query').addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(performSearch,200);});
 async function editBookToc(){const result=await editToc(book());if(result?.book){const selection=editor.view.state.selection.toJSON();commit(result.book);editor.load(currentChapter().document,selection);message('目錄已更新，可用復原還原。');}else if(result?.jump){switchChapter(result.jump.chapter);if(result.jump.anchor)editor.jump(result.jump.anchor);}}
 bind('side-edit-toc',editBookToc);
-bind('open-css',()=>{el<HTMLSelectElement>('source-type').value='css';return showMode('code');});
-el('source-type').addEventListener('change',()=>void run(()=>displaySource(el<HTMLInputElement>('auto-format').checked)));
-el('auto-format').addEventListener('change',()=>void run(()=>displaySource(el<HTMLInputElement>('auto-format').checked)));
+bind('open-css',()=>{sourceType.value='css';return showMode('code');});
+sourceType.addEventListener('change',()=>void run(()=>displaySource(autoFormat.checked)));
+autoFormat.addEventListener('change',()=>void run(()=>displaySource(autoFormat.checked)));
 el('preview-width').addEventListener('change',()=>el<HTMLIFrameElement>('preview-frame').style.width=el<HTMLSelectElement>('preview-width').value);
 el('zoom').addEventListener('change',()=>{el('editor').style.zoom=el<HTMLSelectElement>('zoom').value;});
 window.addEventListener('frontbook-images',event=>void run(async()=>{

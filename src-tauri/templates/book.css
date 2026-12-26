@@ -1,6 +1,6 @@
 /* frontBook 預設流式書籍樣板；數值由「全書樣式」產生。 */
 body {
-  font-family: "Noto Serif TC", "Songti TC", "Noto Serif CJK TC", "PMingLiU", serif;
+  font-family: {{FONT_FAMILY}};
   font-size: {{FONT_SIZE}}px;
   line-height: {{LINE_HEIGHT}};
   writing-mode: {{WRITING_MODE}};

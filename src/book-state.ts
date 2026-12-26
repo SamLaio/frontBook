@@ -4,9 +4,11 @@ export interface ImportIssue {path:string;line:number|null;message:string;blocki
 export interface ImportInfo {source_name:string;version:string;metadata:[string,string][];styles:{path:string;css:string}[];issues:ImportIssue[]}
 export interface Chapter { id:string; title:string; include_in_toc:boolean; document:DocNode;linear?:boolean;cover?:boolean }
 export interface Asset { id:string;name:string;mime:string;data:string }
+export interface EmbeddedFont { family:string;weight:string;style:string;mime:string;data:string }
 export interface Book {
   schema_version:number; id:string; metadata:{ title:string;author:string;translator:string;language:string;publisher:string;isbn:string };
   vertical:boolean; styles:{font_size:number;line_height:number;paragraph_spacing:number;paragraph_indent?:number};
+  font_family?:string;fonts?:EmbeddedFont[];custom_css?:string;
   chapters:Chapter[];assets:Asset[];cover_id:string|null;toc_mode?:'auto'|'original';toc?:TocEntry[];import_info?:ImportInfo|null;
 }
 export const newId = () => `id-${crypto.randomUUID()}`;

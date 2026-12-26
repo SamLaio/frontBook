@@ -22,8 +22,12 @@ fn make(kind: &str, attrs: Value, content: Vec<Node>) -> Node {
         marks: vec![],
     }
 }
-fn paragraph() -> Node {
-    make("paragraph", json!({"id":id(),"style":"body"}), vec![])
+fn paragraph(style: &Computed) -> Node {
+    let mut p = make("paragraph", json!({"id":id(),"style":"body"}), vec![]);
+    if !style.family.is_empty() {
+        p.attrs.insert("font_family".into(), json!(style.family));
+    }
+    p
 }
 fn plain(text: String, marks: Vec<Mark>) -> Node {
     Node {
@@ -89,7 +93,8 @@ pub fn document_styles(
         if depth > 16 || !seen.insert(path.into()) {
             return;
         }
-        if !stored.iter().any(|s| s.path == path) {
+        let first_use = !stored.iter().any(|s| s.path == path);
+        if first_use {
             stored.push(SourceStyle {
                 path: path.into(),
                 css: css.into(),
@@ -146,7 +151,7 @@ pub fn document_styles(
                 }
             }
         }
-        rules.add(css);
+        rules.add(css, first_use.then_some(path));
     }
     let mut rules = Styles::default();
     let mut seen = HashSet::new();
@@ -247,6 +252,9 @@ impl Context<'_> {
             .unwrap_or_default()
     }
     fn style(&mut self, n: roxmltree::Node, c: &Computed, attrs: &mut BTreeMap<String, Value>) {
+        if !c.family.is_empty() {
+            attrs.insert("font_family".into(), json!(c.family));
+        }
         for (key, value, min, max) in [
             ("font_size", c.font, 10., 48.),
             ("line_height", c.line, 1., 3.),
@@ -374,6 +382,11 @@ impl Context<'_> {
             c.underline = true;
         }
         let mut active = marks(&c);
+        if c.family != parent.family || inherited.iter().any(|m| m.kind == "fontFamily") {
+            let mut font = mark("fontFamily");
+            font.attrs.insert("font_family".into(), json!(c.family));
+            active.push(font);
+        }
         for m in inherited {
             if m.kind == "link" && !active.iter().any(|m| m.kind == "link") {
                 active.push(m.clone());
@@ -657,7 +670,7 @@ impl Context<'_> {
                     | "pre"
             );
             if is_block && !inline.is_empty() {
-                let mut p = paragraph();
+                let mut p = paragraph(parent);
                 p.content = std::mem::take(&mut inline);
                 out.push(p);
             }
@@ -691,7 +704,7 @@ impl Context<'_> {
                         .unwrap_or_default();
                     if let Some(image) = n.descendants().find(|c| local(*c, "img")) {
                         out.extend(self.anchor(n).into_iter().map(|a| {
-                            let mut p = paragraph();
+                            let mut p = paragraph(&c);
                             p.content.push(a);
                             p
                         }));
@@ -707,9 +720,10 @@ impl Context<'_> {
                 "ul" | "ol" => {
                     let mut children = vec![];
                     for li in n.children().filter(|n| local(*n, "li")) {
-                        let mut blocks = self.blocks_at(li, &c, depth + 1)?;
+                        let item = self.rules.apply(li, &c);
+                        let mut blocks = self.blocks_at(li, &item, depth + 1)?;
                         if blocks.first().is_none_or(|n| n.kind != "paragraph") {
-                            blocks.insert(0, paragraph());
+                            blocks.insert(0, paragraph(&item));
                         }
                         children.push(make("list_item", json!({"id":id()}), blocks));
                     }
@@ -721,7 +735,7 @@ impl Context<'_> {
                             "空白清單已轉成段落。",
                             false,
                         );
-                        out.push(paragraph());
+                        out.push(paragraph(&c));
                     } else {
                         out.push(make(
                             if name == "ul" {
@@ -768,11 +782,13 @@ impl Context<'_> {
                         let mut built = vec![];
                         for row in rows {
                             let mut cells = vec![];
+                            let row_style = self.rules.apply(row, &c);
                             for cell in row
                                 .children()
                                 .filter(|n| local(*n, "td") || local(*n, "th"))
                             {
-                                let converted = self.blocks_at(cell, &c, depth + 1)?;
+                                let cell_style = self.rules.apply(cell, &row_style);
+                                let converted = self.blocks_at(cell, &cell_style, depth + 1)?;
                                 if converted.iter().any(|n| n.kind != "paragraph") {
                                     issue(
                                         self.issues,
@@ -804,7 +820,7 @@ impl Context<'_> {
                             false,
                         );
                         for row in rows {
-                            let mut p = paragraph();
+                            let mut p = paragraph(&c);
                             p.content.push(plain(
                                 row.children()
                                     .filter(|n| local(*n, "td") || local(*n, "th"))
@@ -825,7 +841,7 @@ impl Context<'_> {
                     for item in converted {
                         if item.kind == "image" {
                             if !inline.is_empty() {
-                                let mut p = paragraph();
+                                let mut p = paragraph(parent);
                                 p.content = std::mem::take(&mut inline);
                                 out.push(p);
                             }
@@ -838,12 +854,12 @@ impl Context<'_> {
             }
         }
         if !inline.is_empty() {
-            let mut p = paragraph();
+            let mut p = paragraph(parent);
             p.content = inline;
             out.push(p);
         }
         if out.is_empty() {
-            out.push(paragraph());
+            out.push(paragraph(parent));
         }
         Ok(out)
     }

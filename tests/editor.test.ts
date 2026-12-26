@@ -4,6 +4,23 @@ import { EditorState, TextSelection } from 'prosemirror-state';
 import { history, undo, redo, closeHistory } from 'prosemirror-history';
 import { schema, rubyTransaction, sampleDocument } from '../src/editor-model.ts';
 
+test('段落、標題與行內字型在編輯後仍保留原名，畫面優先選用書內字型', () => {
+  const family='"書內明體", serif';
+  const inline=schema.marks.fontFamily.create({font_family:"'Kai TC', cursive"});
+  for(const type of ['paragraph','heading']){
+    const block=schema.node(type,{font_family:family},schema.text('甲乙',[inline]));
+    const state=EditorState.create({doc:schema.node('doc',null,[block])});
+    const doc=schema.nodeFromJSON(state.tr.insertText('中',2).doc.toJSON());
+    doc.check();
+    const result=doc.firstChild!;
+    assert.equal(result.attrs.font_family,family);
+    assert.equal(result.firstChild?.text,'甲中乙');
+    assert.ok(result.firstChild?.marks[0].eq(inline));
+    assert.match(JSON.stringify(result.type.spec.toDOM!(result)),/frontBook:書內明體.*serif/);
+    assert.match(JSON.stringify(inline.type.spec.toDOM!(inline,true)),/frontBook:Kai TC.*cursive/);
+  }
+});
+
 test('選取中文建立 Ruby，復原與重做保留原文字', () => {
   let state = EditorState.create({
     doc: schema.node('doc', null, [schema.node('paragraph', null, schema.text('中文測試'))]),

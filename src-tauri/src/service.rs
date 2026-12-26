@@ -131,6 +131,19 @@ impl Service {
             "clear_recovery" => value(clear_recovery(self)),
             "validate_book" => value(validate_book(arg(&args, "book")?)),
             "preview_chapter" => value(preview_chapter(arg(&args, "book")?, arg(&args, "index")?)),
+            "validate_css" => value(format_check::validate_css(&arg::<String>(&args, "css")?)),
+            "parse_chapter" => {
+                let mut book: Book = arg(&args, "book")?;
+                let index: usize = arg(&args, "index")?;
+                if index >= book.chapters.len() {
+                    return Err("章節不存在。".into());
+                }
+                book.validate(false)?;
+                book.chapters[index].document =
+                    crate::xhtml_edit::parse(&book, index, &arg::<String>(&args, "source")?)?;
+                book.validate(false)?;
+                value(Ok(&book.chapters[index].document))
+            }
             "import_image" => value(import_image(self).await),
             "check_format" => value(check_format(arg(&args, "book")?).await),
             "export_book" => value(export_book(self, arg(&args, "book")?).await),

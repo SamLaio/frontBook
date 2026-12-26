@@ -16,6 +16,8 @@ fn imports_own_epub_with_original_toc() {
     assert!(frontbook::format_check::validate_epub(&epub::build(&got).unwrap()).is_valid());
 }
 
+#[path = "support/font.rs"]
+mod fonts;
 #[path = "support/import_fixture.rs"]
 mod samples;
 use samples::{fixture, BODY};
@@ -194,6 +196,76 @@ fn multiple_renditions_require_selection() {
     );
 }
 #[test]
+fn preserves_font_families_and_embedded_faces() {
+    let body = r#"<h1 id="same">標題</h1><p id="p" class="alt">段落<span style="font-family: 'Mixed Case', sans-serif"><b>行內</b></span></p>"#;
+    let css = r#"
+        @font-face { font-family:"書體 TC"; font-weight:700; font-style:italic;
+                     src:local('書體 TC'),url(https://example.org/a.ttf),url('../Fonts/a%20b.ttf') format('truetype') }
+        @font-face { font-family:'外部'; src:url(https://example.org/external.ttf) }
+        @font-face { font-family:'毀損'; src:url(../Fonts/bad.ttf) }
+        html { font-family: "書體 TC", serif }
+        .alt { font-family: MingLiU, serif }
+    "#;
+    let bytes = rewrite(
+        &fixture(false, body, ""),
+        |p, b| {
+            if p.ends_with("package.opf") {
+                String::from_utf8(b).unwrap().replace("</manifest>", r#"<item id="font" href="Fonts/a%20b.ttf" media-type="application/vnd.ms-opentype"/><item id="bad" href="Fonts/bad.ttf" media-type="font/ttf"/></manifest>"#).into_bytes()
+            } else if p.ends_with("book.css") {
+                css.as_bytes().to_vec()
+            } else {
+                b
+            }
+        },
+        vec![
+            ("Books/中文/Fonts/a b.ttf", fonts::font()),
+            ("Books/中文/Fonts/bad.ttf", vec![0; 10]),
+        ],
+    );
+    let analyze = |data: &[u8]| {
+        epub_import::analyze(data, "字型.epub", None, &Default::default(), &|_| {}).unwrap()
+    };
+    let result = analyze(&bytes);
+    assert_eq!(
+        result
+            .issues
+            .iter()
+            .filter(|i| i.message.contains("「外部」") && !i.blocking)
+            .count(),
+        1
+    );
+    assert!(result
+        .issues
+        .iter()
+        .any(|i| i.message.contains("毀損") && !i.blocking));
+    let book = result.book.expect("無效字型可略過");
+    for b in [&book, &analyze(&epub::build(&book).unwrap()).book.unwrap()] {
+        assert_eq!(b.font_family, r#""書體 TC", serif"#);
+        assert_eq!(b.fonts.len(), 1);
+        let font = &b.fonts[0];
+        assert_eq!(font.family, "書體 TC");
+        assert_eq!(font.weight, "700");
+        assert_eq!(font.style, "italic");
+        assert_eq!(font.mime, "font/ttf");
+        assert_eq!(font.bytes().unwrap(), fonts::font());
+        let p = b.chapters[1]
+            .document
+            .content
+            .iter()
+            .find(|n| n.kind == "paragraph" && n.plain_text().contains("行內"))
+            .unwrap();
+        assert_eq!(p.attr("font_family"), "MingLiU, serif");
+        let mark = p
+            .content
+            .iter()
+            .flat_map(|n| &n.marks)
+            .find(|m| m.kind == "fontFamily")
+            .unwrap();
+        assert_eq!(mark.attrs["font_family"], "'Mixed Case', sans-serif");
+    }
+}
+
+#[test]
 fn blocks_drm_but_allows_obfuscated_fonts() {
     let encrypted=r#"<encryption><EncryptedData><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><CipherData><CipherReference URI="Books/中文/Images/pic.png"/></CipherData></EncryptedData></encryption>"#.as_bytes().to_vec();
     let bytes = rewrite(
@@ -212,17 +284,21 @@ fn blocks_drm_but_allows_obfuscated_fonts() {
         |p, b| {
             if p.ends_with("package.opf") {
                 String::from_utf8(b).unwrap().replace("</manifest>","<item id=\"font\" href=\"Fonts/a.otf\" media-type=\"font/otf\"/></manifest>").into_bytes()
+            } else if p.ends_with("book.css") {
+                b"@font-face {font-family: Protected; src:url(../Fonts/a.otf)} body {font-family: Protected, serif}".to_vec()
             } else {
                 b
             }
         },
         vec![
             ("META-INF/encryption.xml", font_xml),
-            ("Books/中文/Fonts/a.otf", vec![0; 10]),
+            ("Books/中文/Fonts/a.otf", fonts::font()),
         ],
     );
     let r = epub_import::analyze(&bytes, "font.epub", None, &Default::default(), &|_| {}).unwrap();
-    assert!(r.book.is_some(), "{:?}", r.issues);
+    let book = r.book.unwrap();
+    assert!(book.fonts.is_empty());
+    assert_eq!(book.font_family, "Protected, serif");
     assert!(r.issues.iter().any(|i| i.message.contains("字型")));
 }
 #[test]
