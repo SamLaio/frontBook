@@ -4,7 +4,7 @@
 
 0.2.0 使用 Rust 本機服務、Axum、rfd 原生對話框及現有瀏覽器，不需要 Tauri、WebView2 或獨立前端伺服器。src-tauri 名稱暫保留；book／storage／epub／epub_import 為共用核心，service 管理命令與檔案交易，server 管理驗證、靜態資源與連線生命週期。
 
-Windows 建置需要 Rust MSVC、C++ 建置工具及 Node.js／npm。使用者執行 ZIP 不需要 Node.js。Windows 本版實測；macOS／Linux 的新啟動層尚待各平台建置與原生對話框實測，不能沿用 0.1.x 的 WebView 驗收宣稱通過。
+Windows 建置需要 Rust MSVC、C++ 建置工具、Windows SDK 及 Node.js／npm。建置時會將 `src-tauri/icons/icon.ico` 嵌入 `frontbook.exe`，變更圖示後重新執行 Cargo 建置即可。使用者不需要另外放置圖示檔或安裝 Node.js。Windows 本版實測，macOS／Linux 的新啟動層尚待各平台建置與原生對話框實測，不能沿用 0.1.x 的 WebView 驗收結果。
 
 ```powershell
 npm ci

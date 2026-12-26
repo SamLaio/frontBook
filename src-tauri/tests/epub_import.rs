@@ -169,6 +169,52 @@ fn rewrite(
     out.finish().unwrap().into_inner()
 }
 #[test]
+fn generated_content_only_allows_layout_whitespace_and_empty_values() {
+    let source = fixture(false, BODY, "");
+    for (value, allowed) in [
+        (r#""\a""#, true),
+        (r#"'' /* 分隔 */ " \00000A \9 ""#, true),
+        ("NONE", true),
+        ("normal", true),
+        (r#""\a" "註""#, false),
+        (r#"'\2605'"#, false),
+        (r#"" " counter(note)"#, false),
+        ("attr(title)", false),
+    ] {
+        let bytes = rewrite(
+            &source,
+            |path, data| {
+                if path.ends_with("book.css") {
+                    format!("p.byline span.details:before{{content:{value}}}").into_bytes()
+                } else {
+                    data
+                }
+            },
+            vec![],
+        );
+        let result =
+            epub_import::analyze(&bytes, "style.epub", None, &Default::default(), &|_| {}).unwrap();
+        assert_eq!(
+            result.book.is_some(),
+            allowed,
+            "{value}: {:?}",
+            result.issues
+        );
+        assert!(result
+            .issues
+            .iter()
+            .any(|i| !i.blocking && i.message.contains("未完整還原樣式：content")));
+        assert_eq!(
+            result
+                .issues
+                .iter()
+                .any(|i| i.blocking && i.message.contains("CSS 偽元素")),
+            !allowed
+        );
+    }
+}
+
+#[test]
 fn multiple_renditions_require_selection() {
     let bytes = rewrite(
         &fixture(false, BODY, ""),
@@ -329,6 +375,103 @@ fn crc_path_and_mixed_writing_mode_are_blocked() {
     assert!(r.book.is_none());
     assert!(r.issues.iter().any(|i| i.message.contains("混合")));
 }
+#[test]
+fn standalone_title_and_copyright_pages_follow_main_writing_mode() {
+    for (marker, kind) in [
+        (r#"class="tittlepage""#, "書名頁"),
+        (r#"class="copyright""#, "版權頁"),
+        (r#"epub:type="frontmatter titlepage""#, "書名頁"),
+        (r#"epub:type="copyright-page""#, "版權頁"),
+    ] {
+        let page = format!(
+            r#"<div xmlns:epub="http://www.idpf.org/2007/ops" {marker}><h1 id="same">書名</h1><div class="bookrule"><p>出版資訊</p></div></div>"#
+        );
+        let bytes = rewrite(
+            &fixture(false, &page, ""),
+            |path, data| {
+                if path.ends_with("b.xhtml") {
+                    String::from_utf8(data)
+                        .unwrap()
+                        .replace("<body>", r#"<body style="writing-mode:vertical-rl">"#)
+                        .into_bytes()
+                } else if path.ends_with("book.css") {
+                    "p{color:red}".repeat(2000).into_bytes()
+                } else {
+                    data
+                }
+            },
+            vec![],
+        );
+        let result =
+            epub_import::analyze(&bytes, "pages.epub", None, &Default::default(), &|_| {}).unwrap();
+        let book = result.book.unwrap();
+        assert!(book.vertical);
+        assert_eq!(book.chapters[0].title, "乙檔");
+        let page = &book.chapters[1];
+        assert!(page.linear);
+        assert!(page.document.plain_text().contains("出版資訊"));
+        assert!(page
+            .document
+            .content
+            .iter()
+            .any(|n| n.kind == "heading" && n.plain_text() == "書名"));
+        assert_eq!(result.issues.len(), 2000);
+        let notice = &result.issues[0];
+        assert!(!notice.blocking && notice.path.ends_with("a.xhtml"));
+        assert!(notice.message.contains(kind) && notice.message.contains("轉為直排"));
+    }
+}
+
+#[test]
+fn mixed_body_and_unsupported_page_directions_still_block_import() {
+    for body in [
+        r#"<div class="titlepage"><h1 id="same" style="writing-mode:vertical-rl">標題</h1></div><p>正文</p>"#,
+        r#"<div class="page" style="writing-mode:vertical-rl"><h1 id="same">正文</h1></div>"#,
+        r#"<div class="copyright" style="writing-mode:vertical-lr"><p id="same">出版資訊</p></div>"#,
+    ] {
+        let result = epub_import::analyze(
+            &fixture(false, body, ""),
+            "pages.epub",
+            None,
+            &Default::default(),
+            &|_| {},
+        )
+        .unwrap();
+        assert!(result.book.is_none());
+        assert!(result.issues.iter().any(|i| i.blocking
+            && (i.message.contains("混合橫直排") || i.message.contains("不支援的書寫方向"))));
+    }
+}
+
+#[test]
+fn without_main_text_mixed_title_and_copyright_pages_still_block_import() {
+    let page = r#"<section class="copyright"><p id="same">出版資訊</p></section>"#;
+    let bytes = rewrite(
+        &fixture(false, page, ""),
+        |path, data| {
+            if path.ends_with("b.xhtml") {
+                String::from_utf8(data)
+                    .unwrap()
+                    .replace(
+                        "<body>",
+                        r#"<body class="titlepage" style="writing-mode:vertical-rl">"#,
+                    )
+                    .into_bytes()
+            } else {
+                data
+            }
+        },
+        vec![],
+    );
+    let result =
+        epub_import::analyze(&bytes, "pages.epub", None, &Default::default(), &|_| {}).unwrap();
+    assert!(result.book.is_none());
+    assert!(result
+        .issues
+        .iter()
+        .any(|i| i.blocking && i.message.contains("混合橫直排")));
+}
+
 #[test]
 fn percent_encoded_links_and_inline_order() {
     let bytes = fixture(

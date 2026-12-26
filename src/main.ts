@@ -14,6 +14,7 @@ import './style.css';
 import { defaultChapterTitle, unifyChapterNames, renameChapter } from './chapter-names';
 import { initializeTheme, themePreview } from './theme';
 import { formatSource } from './source-format';
+import { connectSourceScroll } from './source-scroll';
 import { applyBookCss, previewCss } from './book-css';
 import { chapterFilename } from './toc';
 import {replaceBook,hitKey} from './search-replace';
@@ -33,6 +34,7 @@ el('source-code').style.fontSize=`${sourceFontSize*16}px`;
 sourceFontInput.addEventListener('input',()=>{
   const value=Number(sourceFontInput.value);if(!Number.isFinite(value)||value<0.5||value>2)return;
   el('source-code').style.fontSize=`${value*16}px`;
+  sourceScroll.sync();
   try { preferences.setItem('frontbook.sourceFontSize',String(value)); } catch { /* 不影響書籍或目前畫面。 */ }
 });
 let history=new BookHistory(newBook());let chapterId=history.current.chapters[0].id;
@@ -45,6 +47,8 @@ const autoFormat=el<HTMLInputElement>('auto-format');
 const sourceStatus=el('source-status');
 let sourceXhtml='',sourceCss='',activeSource='',appliedText='';
 let draft=false,sourceVersion=0,sourceTimer:ReturnType<typeof setTimeout>|undefined;
+const sourceScroll=connectSourceScroll(sourceCode,el<HTMLIFrameElement>('preview-frame'),
+  ()=>mode==='code'&&activeSource==='xhtml'&&!draft?appliedText:'');
 let recoveryQueue:Promise<unknown>=Promise.resolve();let recoveryFailed=false;
 let recoveryProtected=false;
 const book=()=>history.current;
@@ -183,20 +187,21 @@ async function loadBook(value:Book,source:string|null,saved:boolean){
   sourceType.value='xhtml';editor.load(currentChapter().document);renderAll();await showMode('design');
 }
 interface ChapterPreview {xhtml:string;css:string}
-function renderPreview({xhtml,css}:ChapterPreview){
+function renderPreview({xhtml,css}:ChapterPreview,split=mode==='code'){
   sourceXhtml=xhtml;sourceCss=css;
   const doc=new DOMParser().parseFromString(xhtml,'text/html');doc.querySelector('link')?.remove();
   doc.querySelectorAll('a').forEach(a=>{if(!a.getAttribute('href')?.startsWith('#')){a.removeAttribute('href');a.title='閱讀預覽中請由左側切換章節；匯出的 EPUB 保留完整連結。';}});
   const style=doc.createElement('style');style.textContent=previewCss(css,book());doc.head.append(style);
   const csp=doc.createElement('meta');csp.httpEquiv='Content-Security-Policy';csp.content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'";doc.head.prepend(csp);
   doc.querySelectorAll('img').forEach(img=>{const asset=book().assets.find(a=>img.getAttribute('src')?.endsWith(`${a.id}.${a.mime==='image/png'?'png':'jpg'}`));if(asset)img.src=`data:${asset.mime};base64,${asset.data}`;});
+  if(split)sourceScroll.prepare(doc);
   const frame=el<HTMLIFrameElement>('preview-frame');frame.srcdoc=doc.documentElement.outerHTML;themePreview(frame);frame.style.width=el<HTMLSelectElement>('preview-width').value;
 }
 async function showMode(value:string){
   if(value!=='design'){
     desktop();
     const index=book().chapters.findIndex(c=>c.id===chapterId);
-    renderPreview(await invoke<ChapterPreview>('preview_chapter',{book:book(),index}));
+    renderPreview(await invoke<ChapterPreview>('preview_chapter',{book:book(),index}),value==='code');
     if(value==='code')await displaySource(autoFormat.checked);
   }
   mode=value;
@@ -227,10 +232,12 @@ async function displaySource(formatted:boolean){
   appliedText=sourceCode.value;
   sourceCode.setSelectionRange(0,0);
   sourceCode.scrollTop=sourceCode.scrollLeft=0;
+  sourceScroll.sync();
 }
 function revertSource(){
   clearTimeout(sourceTimer);sourceVersion++;
   draft=false;sourceCode.value=appliedText;sourceHint();renderStatus();sourceCode.focus();
+  sourceScroll.sync();
 }
 async function applySource(){
   clearTimeout(sourceTimer);
@@ -273,7 +280,7 @@ sourceCode.addEventListener('input',event=>{
   if(sourceCode.readOnly||mode!=='code')return;
   clearTimeout(sourceTimer);sourceVersion++;
   draft=sourceCode.value!==appliedText;renderStatus();sourceHint();
-  if(!draft)return;
+  if(!draft){sourceScroll.sync();return;}
   sourceStatus.textContent='等待套用…';
   if(!(event as InputEvent).isComposing)sourceTimer=setTimeout(()=>void applySource(),180);
 });

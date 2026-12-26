@@ -43,6 +43,8 @@ pub struct Analysis {
     pub roots: Vec<String>,
     pub issues: Vec<ImportIssue>,
 }
+const MAX_ISSUES: usize = 2000;
+
 pub(crate) fn issue(
     issues: &mut Vec<ImportIssue>,
     path: &str,
@@ -50,22 +52,43 @@ pub(crate) fn issue(
     message: impl Into<String>,
     blocking: bool,
 ) {
-    if issues.len() < 2000 {
-        issues.push(ImportIssue {
-            path: path.into(),
-            line: node.map(|n| n.document().text_pos_at(n.range().start).row),
-            message: message.into(),
-            blocking,
-        });
-    } else if blocking && !issues.iter().any(|i| i.blocking) {
-        issues[1999] = ImportIssue {
-            path: path.into(),
-            line: None,
-            message: "尚有阻擋錯誤（已達報告上限）。".into(),
-            blocking: true,
-        };
+    if issues.len() >= MAX_ISSUES {
+        if !blocking || issues.iter().any(|i| i.blocking) {
+            return;
+        }
+        issues.pop();
     }
+    issues.push(ImportIssue {
+        path: path.into(),
+        line: node.map(|n| n.document().text_pos_at(n.range().start).row),
+        message: message.into(),
+        blocking,
+    });
 }
+
+#[test]
+fn full_report_keeps_first_blocking_issue_with_location() {
+    let mut issues = Vec::new();
+    for _ in 0..2000 {
+        issue(&mut issues, "style.css", None, "樣式差異", false);
+    }
+    let doc = roxmltree::Document::parse("\n<p/>").unwrap();
+    issue(
+        &mut issues,
+        "a.xhtml",
+        Some(doc.root_element()),
+        "缺圖",
+        true,
+    );
+    issue(&mut issues, "b.xhtml", None, "其他錯誤", true);
+    assert_eq!(issues.len(), 2000);
+    let first = &issues[1999];
+    assert!(first.blocking);
+    assert_eq!(first.path, "a.xhtml");
+    assert_eq!(first.line, Some(2));
+    assert_eq!(first.message, "缺圖");
+}
+
 fn text(node: Node) -> String {
     node.descendants()
         .filter(Node::is_text)
@@ -75,6 +98,38 @@ fn text(node: Node) -> String {
 fn local(node: Node, name: &str) -> bool {
     node.is_element() && node.tag_name().name() == name
 }
+
+fn standalone_page(body: Node) -> Option<&'static str> {
+    let page_kind = |node: Node| {
+        let types = node.attribute(("http://www.idpf.org/2007/ops", "type"));
+        types
+            .into_iter()
+            .chain(node.attribute("class"))
+            .flat_map(str::split_ascii_whitespace)
+            .find_map(|token| match token {
+                "titlepage" | "title-page" | "tittlepage" => Some("書名頁"),
+                "copyright-page" | "copyrightpage" | "copyright" => Some("版權頁"),
+                _ => None,
+            })
+    };
+    if let Some(kind) = page_kind(body) {
+        return Some(kind);
+    }
+    let mut children = body.children().filter(|n| {
+        n.is_element() || (n.is_text() && n.text().is_some_and(|s| !s.trim().is_empty()))
+    });
+    let page = children.next()?;
+    if children.next().is_some()
+        || !matches!(
+            page.tag_name().name(),
+            "div" | "section" | "article" | "main"
+        )
+    {
+        return None;
+    }
+    page_kind(page)
+}
+
 fn load_xml(files: &BTreeMap<String, Vec<u8>>, path: &str) -> Result<String, String> {
     xml::text(
         files
@@ -764,6 +819,7 @@ pub fn analyze(
     }
     let mut stored_styles = vec![];
     let mut directions = HashSet::new();
+    let mut separate_pages = Vec::new();
     let mut first_style = None;
     for (path, linear) in &documents {
         check()?;
@@ -788,7 +844,7 @@ pub fn analyze(
         if book.font_family.is_empty() && *linear {
             book.font_family.clone_from(&base.family);
         }
-        let mut secondary_directions = HashSet::new();
+        let mut page_directions = HashSet::new();
         let mut context = content::Context {
             path,
             files: &files,
@@ -798,14 +854,18 @@ pub fn analyze(
             notes: &notes,
             issues: &mut issues,
             rules: &rules,
-            directions: if *linear {
-                &mut directions
-            } else {
-                &mut secondary_directions
-            },
+            directions: &mut page_directions,
             cancelled,
         };
         let nodes = context.blocks(body, &base)?;
+        if *linear {
+            match (page_directions.len(), standalone_page(body)) {
+                (1, Some(kind)) => {
+                    separate_pages.push((path, kind, page_directions.contains(&true)))
+                }
+                _ => directions.extend(page_directions),
+            }
+        }
         let title = d
             .descendants()
             .find(|n| local(*n, "title"))
@@ -878,6 +938,9 @@ pub fn analyze(
             false,
         );
     }
+    if directions.is_empty() {
+        directions.extend(separate_pages.iter().map(|(_, _, vertical)| *vertical));
+    }
     if directions.len() > 1 {
         issue(
             &mut issues,
@@ -888,6 +951,23 @@ pub fn analyze(
         );
     }
     book.vertical = directions.iter().next().copied().unwrap_or(false);
+    if !issues.iter().any(|i| i.blocking) {
+        let direction = if book.vertical { "直排" } else { "橫排" };
+        for (path, kind, vertical) in separate_pages.into_iter().rev() {
+            if vertical != book.vertical {
+                issues.insert(
+                    0,
+                    ImportIssue {
+                        path: path.clone(),
+                        line: None,
+                        message: format!("{kind}的書寫方向與正文不同，已依正文轉為{direction}。"),
+                        blocking: false,
+                    },
+                );
+            }
+        }
+        issues.truncate(MAX_ISSUES);
+    }
     if let Some(s) = first_style {
         book.styles.font_size = s.font.clamp(10., 48.);
         book.styles.line_height = s.line.clamp(1., 3.);

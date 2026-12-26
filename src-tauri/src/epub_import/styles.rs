@@ -176,6 +176,26 @@ fn specificity(selector: &str, node: roxmltree::Node) -> Option<u32> {
     }
     Some(score)
 }
+fn is_layout_only_content(value: &str) -> bool {
+    let mut parser = Parser::new(value);
+    let mut saw_string = false;
+    while let Ok(token) = parser.next() {
+        match token {
+            Token::QuotedString(s) if s.bytes().all(|b| b.is_ascii_whitespace()) => {
+                saw_string = true;
+            }
+            Token::Ident(s)
+                if !saw_string
+                    && (s.eq_ignore_ascii_case("none") || s.eq_ignore_ascii_case("normal")) =>
+            {
+                return parser.is_exhausted();
+            }
+            _ => return false,
+        }
+    }
+    saw_string
+}
+
 impl Styles {
     pub fn add(&mut self, text: &str, font_source: Option<&str>) {
         let mut p = Parser::new(text);
@@ -207,8 +227,7 @@ impl Styles {
                 } else if parsed.is_ok() && !selectors.starts_with('@') {
                     let values = declarations(&body);
                     for (key, value, _) in &values {
-                        if key == "content" && !matches!(value.as_str(), "none" | "normal" | "\"\"")
-                        {
+                        if key == "content" && !is_layout_only_content(value) {
                             self.warnings
                                 .push("CSS 偽元素的必要內容無法轉成可編輯文字。".into());
                         }

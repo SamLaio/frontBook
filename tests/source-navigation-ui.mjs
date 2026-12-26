@@ -63,5 +63,58 @@ for(const engine of [chromium,webkit]){const browser=await engine.launch();try{c
  assert.equal(await split.isVisible(),false);
  assert.match(await editor.textContent(),/改寫正文/);
  await page.locator('#undo').click();assert.deepEqual(await page.evaluate(()=>window.__frontbook.snapshot().book),before);
+ await page.evaluate(()=>{
+   const api=window.__FRONTBOOK_TEST_API__,previous=api.invoke;
+   api.invoke=async(cmd,args)=>{
+     if(cmd!=='preview_chapter')return previous(cmd,args);
+     const paragraphs=Array.from({length:160},(_,i)=>`<p id="段.${i}">${'文'.repeat(i<30?100:8)}</p>`);
+     return {xhtml:`<html><body><h1>章${args.index}</h1>${paragraphs.join('')}</body></html>`,
+       css:`body{writing-mode:${args.index?'vertical-rl':'horizontal-tb'}}p{min-block-size:60px;margin:0}`};
+   };
+ });
+ await page.locator('#code').click();
+ for(const chapter of [0,1]){
+   await page.locator('#chapters button').nth(chapter).click();
+   await preview.getByText(`章${chapter}`,{exact:true}).waitFor();
+   assert.equal(await frame.getAttribute('sandbox'),'');
+   // 跨片段導覽時，由測試端重新讀取沙箱內座標。
+   const aligned=async i=>{
+     for(let attempt=0;attempt<50;attempt++){
+       if(await preview.evaluate(({chapter,i})=>{
+         if(i===0)return Math.abs(scrollX)<2&&Math.abs(scrollY)<2;
+         const rect=document.getElementById(`段.${i}`).getBoundingClientRect();
+         if(i===159)return rect.left>=0&&rect.bottom<=innerHeight;
+         return Math.abs(chapter?rect.right-innerWidth:rect.top)<2;
+       },{chapter,i}))return;
+       await new Promise(resolve=>setTimeout(resolve,50));
+     }
+     assert.fail(`${engine.name()} 章 ${chapter} 未對準第 ${i} 段`);
+   };
+   const scrollToParagraph=i=>code.evaluate((source,i)=>{
+     // 用原生 textarea 量測段首前的實際折行，不依賴預覽的捲動比例。
+     const probe=source.cloneNode();
+     Object.assign(probe.style,{visibility:'hidden',position:'fixed',width:source.clientWidth+'px',height:'0',overflow:'hidden'});
+     probe.value='';
+     document.body.append(probe);
+     const line=probe.scrollHeight;
+     probe.value=source.value.slice(0,source.value.indexOf(`<p id="段.${i}">`));
+     source.scrollTop=probe.scrollHeight-line+16;
+     probe.remove();
+   },i);
+   await code.focus();
+   await code.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   await scrollToParagraph(66);await aligned(66);
+   assert.ok(await code.evaluate(e=>e===document.activeElement));
+   const top=await code.evaluate(e=>e.scrollTop);
+   await preview.evaluate(()=>scrollTo(0,0));
+   assert.equal(await code.evaluate(e=>e.scrollTop),top);
+   await split.press(chapter?'End':'Home');
+   await scrollToParagraph(48);await aligned(48);
+   await code.evaluate(e=>{e.scrollTop=e.scrollHeight;});
+   await aligned(159);
+   await code.evaluate(e=>{e.scrollTop=0;});
+   await aligned(0);
+ }
+ assert.deepEqual(await page.evaluate(()=>window.__frontbook.snapshot().book),before);
  }finally{await browser.close();}}
-console.log('兩引擎：原始碼導覽、分隔線拖曳與折行、CSS 即時套用與還原、來源唯讀、錯誤保留、章節編輯及復原通過。');
+console.log('兩引擎：原始碼導覽、橫排及直排同步捲動、分隔線拖曳與折行、CSS 即時套用與還原、來源唯讀、錯誤保留、章節編輯及復原通過。');
